@@ -1,0 +1,32 @@
+{
+  "name": "notes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Confluence as a notes home base: mirror notes into an app, propose action items, and file notes dropped into an inbox (a folder or a Slack channel), all through your Claude Code login.",
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server/index.ts",
+    "./react": "./src/react/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "@anthropic-ai/claude-agent-sdk": ">=0.3.334"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.334",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "typescript": "^5"
+  }
+}

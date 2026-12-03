@@ -1,0 +1,12 @@
+{
+  // Typecheck without installing: resolve @slack/* and @types/node from the sibling tasks app's node_modules.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "typeRoots": ["../tasks/node_modules/@types"],
+    "paths": {
+      "@slack/socket-mode": ["../tasks/node_modules/@slack/socket-mode"],
+      "@slack/web-api": ["../tasks/node_modules/@slack/web-api"]
+    }
+  }
+}

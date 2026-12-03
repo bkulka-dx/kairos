@@ -1,0 +1,285 @@
+/* ==========================================================================
+   Interaction layer: tooltips, context menus, hover/press feedback, and
+   staggered intro animations. Loaded after globals.css (see layout.tsx).
+   ========================================================================== */
+
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1.35);
+  --tip-bg: #172b4d;
+  --tip-fg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --tip-bg: #dee4ea; --tip-fg: #1d2125; }
+}
+
+/* ============ Tooltip ============ */
+.tip-bubble {
+  position: fixed; z-index: 1002; pointer-events: none;
+  display: flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 9px;
+  border-radius: 7px; background: var(--tip-bg); color: var(--tip-fg);
+  font: 500 12px/16px var(--font); letter-spacing: 0.005em; text-wrap: balance;
+  box-shadow: 0 8px 18px -6px rgb(9 30 66 / 0.45), 0 1px 2px rgb(9 30 66 / 0.2);
+  --dx: 0px;
+  transform: translate(calc(-50% + var(--dx)), calc(-100% - 8px));
+  animation: tip-in-top 0.16s var(--ease-spring);
+}
+.tip-bubble.is-bottom { transform: translate(calc(-50% + var(--dx)), 8px); animation-name: tip-in-bottom; }
+.tip-bubble::after {
+  content: ""; position: absolute; left: calc(50% - var(--dx)); width: 8px; height: 8px;
+  background: inherit; border-radius: 2px; transform: translateX(-50%) rotate(45deg);
+}
+.tip-bubble.is-top::after { bottom: -3px; }
+.tip-bubble.is-bottom::after { top: -3px; }
+.tip-bubble kbd {
+  flex: none; padding: 1px 5px; border: 0; border-radius: 4px; font: 600 10.5px/14px var(--mono);
+  background: color-mix(in srgb, var(--tip-fg) 18%, transparent); color: inherit;
+}
+@keyframes tip-in-top { from { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-100% - 3px)) scale(0.92); } }
+@keyframes tip-in-bottom { from { opacity: 0; transform: translate(calc(-50% + var(--dx)), 3px) scale(0.92); } }
+
+/* ============ Context menu ============ */
+.ctx-menu {
+  position: fixed; z-index: 1001; min-width: 212px; max-width: 300px; padding: 5px; outline: 0;
+  border-radius: 11px; background: var(--bg-elev);
+  box-shadow: var(--shadow-pop), 0 0 0 1px var(--border-soft);
+  animation: ctx-in 0.16s var(--ease-spring);
+  user-select: none;
+}
+@keyframes ctx-in { from { opacity: 0; transform: scale(0.94); } }
+.ctx-heading {
+  padding: 6px 8px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; font-weight: 600; color: var(--fg-3);
+  animation: ctx-item 0.2s var(--ease-out) backwards;
+}
+.ctx-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 8px;
+  border: 0; border-radius: 7px; background: none; color: var(--fg); font-size: 13px; text-align: left; cursor: pointer;
+  transition: background-color 0.08s, color 0.08s, transform 0.12s var(--ease-spring);
+  animation: ctx-item 0.2s var(--ease-out) backwards; animation-delay: calc(min(var(--i, 0), 12) * 14ms);
+}
+.ctx-heading { animation-delay: 0ms; }
+@keyframes ctx-item { from { opacity: 0; transform: translateX(-5px); } }
+.ctx-item.is-active { background: var(--accent-soft); color: var(--accent); }
+.ctx-item.is-danger { color: var(--danger); }
+.ctx-item.is-danger.is-active { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.ctx-item:active:not(:disabled) { transform: scale(0.97); }
+.ctx-item:disabled { opacity: 0.42; cursor: default; }
+.ctx-item:focus-visible { outline: 0; }
+.ctx-icon { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--fg-3); transition: color 0.08s, transform 0.16s var(--ease-spring); }
+.ctx-item.is-active .ctx-icon { color: inherit; transform: scale(1.1); }
+.ctx-icon .dot { width: 9px; height: 9px; border-radius: 50%; }
+.ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-item kbd { padding: 0; border: 0; background: none; font: 11px/1 var(--mono); color: var(--fg-3); }
+.ctx-chev { flex: none; color: var(--fg-3); transition: transform 0.16s var(--ease-spring); }
+.ctx-item.is-active .ctx-chev { color: inherit; transform: translateX(2px); }
+.ctx-sep { height: 1px; margin: 5px 4px; background: var(--border-soft); }
+
+/* ============ Hover + press feedback ============ */
+:where(button, a[href], [role="button"], [role="tab"], [role="radio"], summary, label.tbtn, select, input[type="date"], input[type="checkbox"], .cal-chip):not(:disabled) { cursor: pointer; }
+:where(.icon-btn, .tbtn, .btn-primary, .chip, .seg button, .quick button, .ebtn, .weekdays button, .cal-more, .cal-date,
+  .composer-mode, .menu-opt, .menu-reset, .crumb-link, .parent-link, .as-btn, .tag-pill button, .search button, .people-tasks,
+  .ai-task, .renewals button, .group-head, .toast-action, .toast-x, .bb-btn, .bb-icon-btn, .bb-chip, .bb-opt, .bb-send, .bb-ctx-chip) {
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.18s, transform 0.18s var(--ease-spring), filter 0.14s, opacity 0.14s;
+}
+/* press: compact controls squish */
+:is(.icon-btn, .tbtn, .btn-primary, .chip, .seg button, .quick button, .ebtn, .weekdays button, .cal-more, .cal-date, .composer-mode,
+  .tag-pill button, .search button, .people-tasks, .menu-opt, .menu-reset, .crumb-link, .toast-action, .toast-x,
+  .bb-btn, .bb-icon-btn, .bb-chip, .bb-opt, .bb-send, .bb-ctx-chip):active:not(:disabled) { transform: scale(0.95); transition-duration: 0.06s; }
+
+/* icon buttons: icon pops, danger tints */
+.icon-btn svg, .tbtn svg, .ebtn svg, .bb-icon-btn svg { transition: transform 0.18s var(--ease-spring); }
+.icon-btn:hover:not(:disabled) svg, .ebtn:hover:not(:disabled) svg, .bb-icon-btn:hover:not(:disabled) svg { transform: scale(1.14); }
+.icon-btn.danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.tbtn:hover:not(:disabled) { border-color: var(--border-strong); box-shadow: var(--shadow-1); }
+.tbtn:hover:not(:disabled) svg { transform: scale(1.1); }
+.tbtn.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
+.btn-primary:hover:not(:disabled) { box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent) 60%, transparent); }
+.chip:hover { transform: translateY(-1px); }
+.seg button:hover:not(.is-on) { background: var(--bg-hover); }
+.quick button:hover, .weekdays button:hover:not(.is-on) { color: var(--accent); }
+.crumb-link:hover svg:last-child { transform: translateX(2px); }
+.crumb-link svg { transition: transform 0.18s var(--ease-spring); }
+.parent-link:hover { transform: translateX(2px); }
+
+/* checkbox: ring in the priority color */
+.check { transition: background 0.12s, box-shadow 0.18s, transform 0.18s var(--ease-spring); }
+.check:hover { box-shadow: 0 0 0 4px color-mix(in srgb, var(--pc) 18%, transparent); transform: scale(1.08); }
+.check:active { transform: scale(0.86); transition-duration: 0.06s; }
+
+/* sidebar navigation */
+.nav { transition: background-color 0.14s, color 0.14s, transform 0.16s var(--ease-spring); }
+.nav .tile, .nav .dot, .nav .health-dot, .nav .nav-icon { transition: transform 0.22s var(--ease-spring); }
+.nav:hover .tile { transform: scale(1.1) rotate(-6deg); }
+.nav:hover .dot, .nav:hover .health-dot { transform: scale(1.35); }
+.nav:hover .nav-icon { transform: scale(1.12); }
+.nav:hover .nav-name { color: var(--fg); }
+.nav:active { transform: scale(0.98); }
+.nav-tools .icon-btn { animation: tools-in 0.16s var(--ease-out) backwards; }
+.nav-tools .icon-btn:nth-child(2) { animation-delay: 30ms; } .nav-tools .icon-btn:nth-child(3) { animation-delay: 60ms; }
+@keyframes tools-in { from { opacity: 0; transform: translateX(4px); } }
+
+/* task rows */
+.row:active { transform: translateY(0) scale(0.995); transition-duration: 0.06s; }
+.row:hover .check:not(.is-done) svg { opacity: 0.35; }
+.group-head:hover { color: var(--fg); }
+.group-head:hover .count { background: var(--accent-soft); color: var(--accent); }
+.group-head:hover .chev { color: var(--fg); }
+
+/* calendar */
+.cal-cell:not(.is-out):hover { box-shadow: var(--shadow-2); }
+.cal-cell.is-today:hover { box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow-2); }
+.cal-chip { transition: background-color 0.12s, transform 0.16s var(--ease-spring), box-shadow 0.12s; }
+.cal-chip:hover { transform: translateX(2px); }
+.cal-chip:active { transform: scale(0.97); }
+.cal-chip[draggable="true"]:active { cursor: grabbing; }
+
+/* surfaces: lift + pointer spotlight (interact.tsx sets --mx/--my) */
+:is(.stat, .card, .acct-card, .contact, .glow) { transition: transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out); }
+.stat:hover { transform: translateY(-2px); }
+.card:hover, .acct-card:hover { box-shadow: var(--shadow-3); }
+.contact:hover { box-shadow: var(--shadow-2); }
+:is(.stat, .card, .acct-card, .glow):hover {
+  background-image: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--view, var(--accent)) 7%, transparent), transparent 60%);
+}
+
+/* tables + lists */
+.acct-row:not(.acct-th) .tile { transition: transform 0.22s var(--ease-spring); }
+.acct-row:not(.acct-th):hover .tile { transform: scale(1.08) rotate(-4deg); }
+.acct-row:not(.acct-th):active { transform: scale(0.997); }
+.people-tasks:hover svg { transform: translateX(2px); }
+.ai-task:hover .ai-title { color: var(--accent); }
+.renewals button:hover span:first-child { color: var(--accent); }
+.hbar .hbar-fill { transition: filter 0.14s; }
+.hbar:hover .hbar-fill { filter: brightness(1.12) saturate(1.1); }
+.hbar:hover .hbar-label, .hbar:hover .hbar-val { color: var(--fg); }
+.tag-pill { transition: background-color 0.14s, transform 0.16s var(--ease-spring); }
+.tag-pill:hover { transform: translateY(-1px); }
+.comment { border-radius: 10px; transition: background-color 0.14s; }
+
+/* fields */
+.text-input, .cell, .search, select, input[type="date"] { transition: border-color 0.14s, box-shadow 0.16s, background-color 0.14s; }
+.text-input:hover:not(:focus), .search:hover:not(:focus-within) { box-shadow: var(--shadow-1), 0 0 0 1px var(--border-strong); }
+.composer:hover:not(:focus-within) { box-shadow: var(--shadow-3); }
+.switch:hover { box-shadow: 0 0 0 4px var(--accent-ring); }
+.switch-row:hover > span { color: var(--fg); }
+summary:hover { color: var(--fg); }
+
+/* ============ Staggered intros ============ */
+/* Containers below fade their children up in sequence. Pages re-run it on navigation (main-inner is keyed by view);
+   lists run it for rows as they mount. `--si` can be set inline to override the position. */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes rise-sm { from { opacity: 0; transform: translateY(5px); } }
+@keyframes slide-in { from { opacity: 0; transform: translateX(-8px); } }
+@keyframes grow-x { from { transform: scaleX(0); } }
+@keyframes grow-y { from { transform: scaleY(0); } }
+
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card) > *,
+:is(.stats, .card-row) > * {
+  animation: rise 0.46s var(--ease-out) backwards;
+  animation-delay: calc(var(--stagger-base, 0ms) + min(var(--si, 0), 14) * var(--stagger-step, 55ms));
+}
+:is(.stats, .card-row) > * { --stagger-base: 60ms; --stagger-step: 50ms; }
+.detail-body > * { --stagger-step: 35ms; }
+.modal-card > * { --stagger-step: 35ms; --stagger-base: 40ms; }
+
+:is(.acct-table, .hbars, .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals) > * {
+  animation: rise-sm 0.34s var(--ease-out) backwards;
+  animation-delay: calc(80ms + min(var(--si, 0), 16) * 30ms);
+}
+.menu-panel > * { animation: rise-sm 0.22s var(--ease-out) backwards; animation-delay: calc(min(var(--si, 0), 12) * 16ms); }
+
+/* sidebar: sections on first paint, new items as they appear */
+.sidebar > * { animation: slide-in 0.4s var(--ease-out) backwards; animation-delay: calc(min(var(--si, 0), 14) * 40ms); }
+.nav-list > * { animation: slide-in 0.3s var(--ease-out) backwards; }
+
+/* task rows: index set inline by TaskList (`--ri`) */
+.list .row, .list .group-head { animation: rise-sm 0.36s var(--ease-out) backwards; animation-delay: calc(90ms + min(var(--ri, 0), 18) * 24ms); }
+
+/* calendar cells ripple in by grid position (`--si` inline) */
+.cal-grid > .cal-cell { animation: rise-sm 0.34s var(--ease-out) backwards; animation-delay: calc(min(var(--si, 0), 41) * 9ms); }
+.cal-chip { animation: rise-sm 0.28s var(--ease-out) backwards; animation-delay: calc(140ms + min(var(--si, 0), 41) * 9ms); }
+
+/* charts grow from their baseline */
+.hbar-fill { transform-origin: left center; animation: grow-x 0.7s var(--ease-out) backwards; animation-delay: calc(160ms + min(var(--si, 0), 16) * 40ms); }
+.col-bar { transform-origin: bottom center; animation: grow-y 0.6s var(--ease-out) backwards; animation-delay: calc(120ms + min(var(--si, 0), 40) * 14ms); }
+
+/* position counters for the containers above */
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(1) { --si: 0; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(2) { --si: 1; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(3) { --si: 2; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(4) { --si: 3; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(5) { --si: 4; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(6) { --si: 5; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(7) { --si: 6; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(8) { --si: 7; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(9) { --si: 8; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(10) { --si: 9; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(11) { --si: 10; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(12) { --si: 11; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(13) { --si: 12; }
+:is(.main-inner, .detail-body, .today-board, .analytics, .accounts, .acct-cols, .modal-card, .stats, .card-row, .acct-table, .hbars,
+  .ai-focus, .subs, .comments, .contacts, .dx-signals, .ai-notes, .renewals, .menu-panel, .sidebar) > :nth-child(n + 14) { --si: 13; }
+
+/* ============ Reduced motion ============ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
+  .tip-bubble, .ctx-menu { animation: none !important; }
+}
+
+/* ============ Claude filing: loading row → reveal ============ */
+.row.is-filing {
+  cursor: progress; overflow: hidden;
+  background: color-mix(in srgb, var(--accent-2) 6%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-2) 28%, transparent);
+}
+.row.is-filing:hover { transform: none; }
+.row.is-filing::before { /* light sweep across the row */
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent-2) 14%, transparent) 50%, transparent 70%);
+  background-size: 250% 100%; animation: filing-sweep 1.6s linear infinite;
+}
+.filing-spin {
+  flex: none; position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px;
+  border-radius: 50%; color: var(--accent-2);
+}
+.filing-spin::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent-2) 25%, transparent); border-top-color: var(--accent-2);
+  animation: dx-spin 0.8s linear infinite;
+}
+.filing-spin svg { animation: ai-pulse 1.1s ease-in-out infinite; }
+.filing-title { color: var(--fg-2); }
+.filing-meta { align-items: center; gap: 8px; }
+.filing-step { color: var(--accent-2); font-weight: 550; animation: rise-sm 0.3s var(--ease-out); }
+.skel {
+  display: inline-block; height: 14px; border-radius: 999px;
+  background: linear-gradient(90deg, var(--bg-active) 25%, var(--bg-hover) 50%, var(--bg-active) 75%);
+  background-size: 200% 100%; animation: filing-sweep 1.3s linear infinite;
+}
+@keyframes filing-sweep { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+
+/* reveal: the filed row lands with a highlight, its meta pills pop in one by one */
+.list .row.is-filed { animation: filed-in 0.5s var(--ease-spring), filed-glow 1.6s ease-out; animation-delay: 0ms; }
+.row.is-filed .row-meta > * { animation: filed-pill 0.36s var(--ease-spring) backwards; }
+.row.is-filed .row-meta > :nth-child(2) { animation-delay: 60ms; } .row.is-filed .row-meta > :nth-child(3) { animation-delay: 120ms; }
+.row.is-filed .row-meta > :nth-child(4) { animation-delay: 180ms; } .row.is-filed .row-meta > :nth-child(n + 5) { animation-delay: 240ms; }
+@keyframes filed-in { from { transform: scale(0.98); } }
+@keyframes filed-glow {
+  0% { box-shadow: inset 0 0 0 1.5px var(--accent-2), 0 0 0 4px color-mix(in srgb, var(--accent-2) 22%, transparent); }
+  100% { box-shadow: inset 0 0 0 1.5px transparent, 0 0 0 4px transparent; }
+}
+@keyframes filed-pill { from { opacity: 0; transform: translateY(4px) scale(0.85); } }

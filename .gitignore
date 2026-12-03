@@ -1,0 +1,25 @@
+# Workspace repo: tasks (Next app), benbot, notes, slack-app.
+node_modules/
+.next/
+.next-*/
+out/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+
+# secrets
+.env*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# app data (tasks, chats, logs, usage log, code-change backups)
+tasks/data/
+tasks/granola-inbox/
+
+# Claude Code local state
+.cc-writes/
+.claude/settings.local.json

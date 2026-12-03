@@ -1,0 +1,12 @@
+/* notes/react: <NotesSection>. Uses the host's --fg, --fg-2, --fg-3 and --bg-sub variables. */
+.note-list { display: flex; flex-direction: column; gap: 2px; }
+.note-row { display: flex; align-items: flex-start; gap: 9px; padding: 7px 6px; border-radius: 6px; color: var(--fg); text-decoration: none; }
+.note-row:hover { background: var(--bg-sub); }
+.note-icon { flex: none; display: inline-flex; margin-top: 2px; color: var(--fg-3); }
+.note-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.note-title { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 550; }
+.note-out { display: inline-flex; color: var(--fg-3); opacity: 0; }
+.note-row:hover .note-out { opacity: 1; }
+.note-summary { font-size: 12.5px; color: var(--fg-2); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.note-meta { font-size: 11.5px; color: var(--fg-3); }
+.note-more { margin: 6px 6px 0; font-size: 12px; color: var(--fg-3); }

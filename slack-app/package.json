@@ -1,0 +1,27 @@
+{
+  "name": "slack-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tiny Socket Mode Slack app adapter: message shortcuts that open a modal and handle its submission, with hot-reload-safe startup.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./blocks": "./src/blocks.ts",
+    "./markdown": "./src/markdown.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "typecheck:local": "../tasks/node_modules/.bin/tsc -p tsconfig.check.json"
+  },
+  "peerDependencies": {
+    "@slack/socket-mode": ">=3.2.0",
+    "@slack/web-api": ">=8.5.0"
+  },
+  "devDependencies": {
+    "@slack/socket-mode": "^3.2.0",
+    "@slack/web-api": "^8.5.0",
+    "@types/node": "^20",
+    "typescript": "^5"
+  }
+}
