@@ -6,6 +6,7 @@
 import { NOTE_KIND_LIST, type NoteKind } from "../index";
 import { walk } from "./agent";
 import type { NotesConfig } from "./config";
+import { readConfluence } from "./docformat";
 
 export const TOOL = (name: string) => `mcp__claude_ai_Atlassian_Rovo_v2__${name}`;
 export const SEARCH = TOOL("searchConfluence"), READ = TOOL("getConfluenceContent");
@@ -17,8 +18,9 @@ export type Seen = {
   listed: Set<string>; // pages a section search returned
   totals: Map<NoteKind, number>; // each section search's totalSize
   counts: Map<NoteKind, Set<string>>; // pages each section search returned
+  bodies: Map<string, string>; // page id → its body as read (markdown), to check quoted anchors
 };
-export const newSeen = (): Seen => ({ pages: new Map(), listed: new Set(), totals: new Map(), counts: new Map() });
+export const newSeen = (): Seen => ({ pages: new Map(), listed: new Set(), totals: new Map(), counts: new Map(), bodies: new Map() });
 
 /** Which section a search was for, from its CQL (ancestor = <section id>). */
 export function searchKind(input: unknown, sections: NotesConfig["sections"]): NoteKind | null {
@@ -58,7 +60,12 @@ export function capturePages(out: Seen, output: unknown, kind: NoteKind | null, 
 export function captureFor(seen: Seen, c: NotesConfig) {
   return (tool: string, input: unknown, output: unknown) => {
     if (tool === SEARCH) capturePages(seen, output, searchKind(input, c.sections), true);
-    else if (tool === READ || tool === CREATE || tool === UPDATE) capturePages(seen, output, null, false);
+    else if (tool === READ || tool === CREATE || tool === UPDATE) {
+      capturePages(seen, output, null, false);
+      const id = String((input as { content_id?: unknown; contentId?: unknown })?.content_id ?? (input as { contentId?: unknown })?.contentId ?? "");
+      const body = tool === READ ? readConfluence(output)?.markdown : undefined;
+      if (/^\d+$/.test(id) && body) seen.bodies.set(id, body);
+    }
   };
 }
 

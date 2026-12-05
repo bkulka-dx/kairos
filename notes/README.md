@@ -10,6 +10,13 @@ Confluence as a notes home base, through your Claude Code login and the claude.a
 - **Mirror** (`mirrorNotes`): reads the notes space read-only and returns new and changed pages, each with a summary and the account,
   people and meeting it's about, plus the open action items you own. The host stores them and turns action items into whatever it likes
   (Tasks makes ghost tasks).
+- **Synced docs** (`syncDocs`, `docsync.ts` + `docformat.ts`): push a source document (Confluence page, Google Doc or Sheet, Slack
+  canvas or file) to copies in the other apps, one run per source app. The model gets a fixed plan of tool calls; a PreToolUse hook matches
+  each call to its step and rebuilds the input, so every write payload (converted content, snapshot tokens, Docs indices, canvas sections)
+  comes from app code and the reads, never from the model. A copy edited since the last sync is a conflict and isn't overwritten. Types and
+  `parseDocUrl` are in the client entry (`notes`). Google Slides links parse (`gslides`) and can be read, but aren't a synced source or copy.
+- **Doc reads** (`readDocMeta`, `docmeta.ts`): read a document's title, last-modified time, owner, a one-line summary, the Slides outline
+  and speaker notes or the Sheet's tabs and first rows, and its content as Markdown. Read-only, same fixed-plan pattern as the doc sync.
 - **UI** (`notes/react`, `notes/styles.css`): `<NotesSection>` lists notes for a task, account or person. Each note links to its page.
 
 ## The notes space

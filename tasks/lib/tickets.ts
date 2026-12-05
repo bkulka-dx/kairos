@@ -29,7 +29,8 @@ import path from "path";
 import { query, type CanUseTool } from "@anthropic-ai/claude-agent-sdk";
 import { heldPrompt, waitForServers } from "./agentWait";
 import { dailySchedule } from "./daily";
-import { explain } from "benbot/server";
+import { explain, trackQuery } from "benbot/server";
+import { aiRun } from "./aiUsageStore";
 import { z } from "zod";
 import { mdToHtml } from "./markdown";
 import { LOE_SIZES, addDays, uid, type Loe, type SlackRef, type State, type Task, type Ticket, type TicketPhase } from "./model";
@@ -178,6 +179,7 @@ async function ask<T extends z.ZodType>(system: string, prompt: string, schema: 
       env,
     },
   });
+  trackQuery("ce-import", q, { model: cfg().model });
   waitForServers(q, [/slack/i]).catch(explain)
     .then((err) => { if (err) { connectErr = err; q.close(); } }).finally(held.release);
   const noSlack = () => new Error(`Couldn't read Slack, so nothing was changed. ${connectErr} Check it's connected in claude.ai settings (Settings › Connectors).`);
@@ -398,7 +400,7 @@ export function applySync(S: State, x: Scan, now = Date.now()): { state: State; 
 /** Run the sync now. Throws (and records the error) on failure. Nothing is written unless the recap was read. */
 export async function runImport(): Promise<ImportResult> {
   if (g.__ceRunning) return g.__ceRunning;
-  const run = (async () => {
+  const run = aiRun("ce-import", "ce-import", async () => {
     try {
       const c = cfg(), meta = await readMeta(), S = await load(), now = Date.now();
       const roster = new Set(meta.roster ?? []);
@@ -455,7 +457,7 @@ export async function runImport(): Promise<ImportResult> {
     } finally {
       g.__ceRunning = undefined;
     }
-  })();
+  });
   g.__ceRunning = run;
   markStart("ce");
   return run;

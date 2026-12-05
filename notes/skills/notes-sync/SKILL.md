@@ -2,7 +2,7 @@
 name: notes-sync
 description: Sync Ben's notes - file new Loom meeting recordings and anything in the notes inbox folder into Confluence (📓 Notes - Meetings, Accounts, People, Daily Log), mirror new and changed pages into Tasks as notes linked to meeting tasks, accounts and people, and turn open action items (and customer meetings with no notes) into ghost tasks he accepts or declines. Runs in the 06:00 daily sync; use when asked to sync/refresh notes, file Loom recordings, or pull action items out of notes.
 model: sonnet
-allowed-tools: mcp__tasks__sync_notes mcp__tasks__notes_sync_status mcp__tasks__list_notes mcp__tasks__list_suggestions Bash(curl -s *http://127.0.0.1:3000/api/*) Bash(curl -s *http://localhost:3000/api/*)
+allowed-tools: mcp__tasks__list_note_questions mcp__tasks__sync_notes mcp__tasks__notes_sync_status mcp__tasks__list_docs mcp__tasks__list_suggestions Bash(curl -s *http://127.0.0.1:3000/api/*) Bash(curl -s *http://localhost:3000/api/*)
 ---
 
 # /notes-sync
@@ -26,6 +26,13 @@ What a run does:
    from yesterday or earlier today that has no notes page ("File notes for …"). Each carries an effort estimate (XS–Epic) for day-capacity
    planning; accepting one whose day would go over offers to make room. **Never accept or decline ghost tasks in this skill.**
 
+4. **Questions.** When a gap blocks acting on a page (an action item with no owner or date, an unclear account or number), benbot asks
+   Ben a question about it, at most two per page. Each one goes on the page as a **highlighted inline comment** on the passage, and in Tasks as a
+   **ghost form** (Docs page and Today). Ben answers in the form or by replying to the comment. The answer is then applied by the model chosen
+   when the question was asked, smallest first: Haiku for a one-place edit, Sonnet to merge it into several places, Opus only for a long or messy
+   page. If one can't, the next one up tries. Past Opus, or when acting on it is Ben's own work, it becomes a ghost task. Never a bigger model.
+   Applying it edits only that passage, replies on the comment with what changed, and resolves it.
+
 ## Steps
 
 1. **Run the sync.** Call `sync_notes` on the `tasks` MCP server (`mcp__tasks__sync_notes`).
@@ -38,6 +45,8 @@ What a run does:
    - **Notes:** pages, how many were read, created / updated / removed (`titles`).
    - **Ghost tasks:** new ones (`suggestedTitles`: action items and "File notes for …" reminders). Then call `list_suggestions` and say how many are
      waiting in total, with each one's effort, and any whose `if_accepted` says its day would go over capacity.
+   - **Questions:** new ones benbot asked (`questions.asked`), how many were posted, answers picked up from comment replies, answers applied
+     and which became tasks. Point Ben to Docs › Questions for any waiting. Never answer them yourself.
    - If nothing changed, say so in one line.
 
 ## Arguments

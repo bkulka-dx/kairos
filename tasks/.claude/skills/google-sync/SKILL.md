@@ -1,13 +1,13 @@
 ---
 name: google-sync
-description: Sync Google into Tasks — Calendar meetings become tasks (Google Calendar is the source of truth: changes update them, deletions remove them), and new Gmail becomes ghost tasks that wait for the user to accept or decline. Use when asked to sync/import calendar meetings, Google Calendar, Gmail, email, or "my meetings".
+description: Sync Google into Tasks — Calendar meetings become tasks (Google Calendar is the source of truth: changes update them, deletions remove them), new Gmail becomes ghost tasks that wait for the user to accept or decline, and synced docs whose source is a Google Doc (/docs-sync) or Sheet (/sheets-sync) are pushed to their copies. Use when asked to sync/import calendar meetings, Google Calendar, Gmail, email, Google Docs or Sheets notes, or "my meetings".
 model: sonnet
-allowed-tools: mcp__tasks__sync_google_calendar mcp__tasks__google_sync_status mcp__tasks__sync_gmail mcp__tasks__gmail_sync_status mcp__tasks__list_suggestions Bash(curl -s *http://127.0.0.1:3000/api/*) Bash(curl -s *http://localhost:3000/api/*)
+allowed-tools: Skill mcp__tasks__sync_google_calendar mcp__tasks__google_sync_status mcp__tasks__sync_gmail mcp__tasks__gmail_sync_status mcp__tasks__list_suggestions Bash(curl -s *http://127.0.0.1:3000/api/*) Bash(curl -s *http://localhost:3000/api/*)
 ---
 
 # /google-sync
 
-Syncs Ben's Google Calendar meetings and Gmail into the Tasks app. It runs every day at 06:00 as part of `/daily-sync`;
+Syncs Ben's Google Calendar meetings and Gmail into the Tasks app, and his synced docs from Google Docs and Sheets out to their copies. It runs every day at 06:00 as part of `/daily-sync`;
 run it on its own to sync just Google and report what changed.
 
 The sync logic lives in the app ([lib/gcal.ts](../../../lib/gcal.ts)), so a manual run and the daily run behave identically. Don't re-implement
@@ -37,18 +37,22 @@ accepting it would put its day over capacity, its card offers to make room (move
 2. **Read email.** Call `sync_gmail` (`mcp__tasks__sync_gmail`). Run it even if step 1 failed: one doesn't block the other.
    - HTTP fallback: `curl -s -X POST http://localhost:3000/api/gmail -H 'content-type: application/json' -d '{"action":"sync"}'`
    - It takes a minute or two.
-3. **Report**, short:
+3. **Google Docs.** Invoke the `docs-sync` skill with the Skill tool (no arguments) and follow it: synced docs whose source is a Google Doc
+   are pushed to their copies. Run it even if the steps above failed.
+4. **Google Sheets.** Invoke the `sheets-sync` skill with the Skill tool (no arguments) and follow it, the same way for Google Sheet sources.
+5. **Report**, short:
    - **Calendar:** the window, meetings found, and how many tasks were created, updated and removed, with titles
      (`createdTitles`, `updatedTitles`, `removedTitles`). If nothing changed, say so in one line.
    - **Email:** threads read, and the new ghost tasks (`titles`). Then call `list_suggestions` and say how many are waiting in total,
      listing each pending one as title, effort, from, and why, plus its `if_accepted` line when accepting it would overfill its day.
      Point Ben to Today to accept or decline them.
+   - **Docs / Sheets:** as `/docs-sync` and `/sheets-sync` report them (copies updated, conflicts, errors). One line each when nothing changed.
 
 ## Arguments
 
 - `status`: don't sync. Call `google_sync_status` (or `GET /api/gcal`) and report when it last ran, its result or error, and the schedule.
 - `dry-run` / `preview`: call `sync_google_calendar` and `sync_gmail` with `dry_run: true` (HTTP: `"dryRun": true`) and report what *would* change. Nothing is written.
-- `calendar` / `email`: run only that step.
+- `calendar` / `email` / `docs` / `sheets`: run only that step.
 
 ## If it fails
 

@@ -86,6 +86,13 @@ Log: newest first; each entry is a date · context · bullets
 
 Daily Log page (`YYYY-MM-DD`): bullets, each tagged with what it's about (e.g. **Acme**: …). Action items as a task list.
 
+## Asking Ben
+
+When something you need to write the notes well is missing (who owns an action item, a date, which account), don't guess and don't stop:
+write what you know, then call `ask_note_question` on the page with one short question, a phrase copied exactly from the page as `anchor`
+(it gets highlighted), and the form fields. Pick `model`, the smallest that can apply his answer: `haiku` for a one-place edit, `sonnet` to
+merge it into several places, `opus` only for a long or messy page, or `task` when acting on it is his own work. Never pick a bigger model.
+
 ## Rules
 
 - Never invent facts, numbers, dates or commitments. If the source is unclear, write "(unclear)" and say so in the report.

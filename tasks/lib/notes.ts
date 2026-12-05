@@ -5,9 +5,10 @@
 //   1. Inbox (notes/server fileInbox): new Loom meeting recordings, files in the drop folder (granola-inbox/ by default) and,
 //      if set, messages in a Slack channel are written up as Confluence pages: a meeting page, an entry on the account page,
 //      or today's Daily Log. A failing inbox doesn't stop the rest.
-//   2. Mirror (notes/server mirrorNotes): new and changed pages become Notes (State.notes) linked to the account, people and
-//      meeting task, and open action items the user owns become ghost tasks (source "notes"). Pages gone from Confluence
-//      are dropped when the listing was complete.
+//   2. Mirror (notes/server mirrorNotes): new and changed pages become docs with a note kind (State.docs, lib/docs.ts), auto-linked
+//      to the account, people and meeting task, and to tasks the page mentions (T-259). Links added by hand are kept. Open action
+//      items the user owns become ghost tasks (source "notes"). Notes gone from Confluence are dropped when the listing was complete.
+//      Page bodies are cached for the doc pane (lib/docContent.ts).
 //   3. Reminders: a customer meeting (one linked to an account) from yesterday or earlier today with no notes page becomes a
 //      ghost task to file its notes, once per meeting.
 //
@@ -16,13 +17,21 @@
 //   NOTES_SLACK_CHANNEL, NOTES_INBOX_MAX. See ../notes/README.md.
 import { promises as fs } from "fs";
 import path from "path";
-import { configFromEnv, fileInbox, inboxStatus, mirrorNotes, explain, type InboxResult, type MirrorResult, type NotesContext } from "notes/server";
+import { configFromEnv, fileInbox, inboxStatus, mirrorNotes, explain, setQueryTracker, type InboxResult, type NotesContext } from "notes/server";
+import { trackQuery } from "benbot/server";
+import { aiRun } from "./aiUsageStore";
 import { esc } from "./gcal";
 import { mdToHtml } from "./markdown";
-import { addDays, normTag, uid, type Note, type State, type Suggestion } from "./model";
+import { addDays, normTag, uid, type State, type Suggestion } from "./model";
+import { saveContent } from "./docContent";
+import { refreshStale } from "./docsServer";
 import { load, mutate } from "./serverStore";
 import { markStart } from "./jobClock";
-import { sameAction } from "./transcript";
+import { runQuestions, type QuestionsRun } from "./noteQuestions";
+import { applyMirror } from "./notesMirror";
+
+// Model calls the notes package makes (mirror, inbox) go to the usage log like every other call.
+setQueryTracker((feature, q, o) => trackQuery(feature, q, o));
 
 const DATA_DIR = path.dirname(process.env.TASKS_FILE || path.join(process.cwd(), "data", "tasks.json"));
 const cfg = () => ({
@@ -37,7 +46,9 @@ const META = path.join(DATA_DIR, "notes-sync.json");
 export type NotesResult = {
   at: string; dryRun?: boolean; pages: number; read: number; created: number; updated: number; removed: number;
   suggested: number; reminders: number; rejected: number; titles?: string[]; suggestedTitles?: string[];
+  questions?: { asked: string[] } & Partial<QuestionsRun>; // new questions benbot asked, then posting / replies / applied answers
   inbox?: { filed: string[]; skipped: string[]; error?: string };
+  docs?: { read: number; failed: string[] }; // library docs re-read (lib/docsServer.ts)
   note?: string; costUsd?: number;
 };
 type Meta = { lastRun?: string; last?: NotesResult; lastError?: string; lastErrorAt?: string };
@@ -46,7 +57,7 @@ const writeMeta = async (m: Meta) => { await fs.mkdir(DATA_DIR, { recursive: tru
 
 export async function notesStatus() {
   const c = cfg(), S = await load();
-  const notes = S.notes ?? [];
+  const notes = (S.docs ?? []).filter((d) => d.kind);
   const pending = (S.suggestions ?? []).filter((x) => x.source === "notes" && x.status === "pending").length;
   return {
     enabled: c.enabled, site: c.pkg.site, root_page: c.pkg.root, root_url: `https://${c.pkg.site}/wiki/pages/viewpage.action?pageId=${c.pkg.root}`,
@@ -68,54 +79,14 @@ function contextOf(S: State): NotesContext {
   };
 }
 
-// ---------- applying the mirror ----------
-export function applyMirror(S: State, r: Omit<MirrorResult, "costUsd">, now = Date.now()) {
-  const c = cfg();
-  const byPage = new Map((S.notes ?? []).map((n) => [n.pageId, n]));
-  const notes = new Map(byPage);
-  const keys = new Set((S.suggestions ?? []).map((x) => x.key));
-  const meetings = new Map(S.tasks.filter((t) => t.meeting).map((t) => [t.id, t]));
-  const createdT: string[] = [], updatedT: string[] = [], added: Suggestion[] = [];
-
-  for (const p of r.pages) {
-    const prev = byPage.get(p.pageId);
-    const note: Note = {
-      id: prev?.id ?? uid(), pageId: p.pageId, title: p.title, kind: p.kind, url: p.url, date: p.date,
-      version: p.version ?? prev?.version, updated: p.updated, summary: p.summary, accountId: p.accountId,
-      ...(p.people.length && { people: p.people }), taskId: p.taskId, created: prev?.created ?? now, synced: now,
-    };
-    notes.set(p.pageId, note);
-    (prev ? updatedT : createdT).push(note.title);
-  }
-  for (const it of r.items) {
-    if (keys.has(it.key) || added.some((x) => x.key === it.key)) continue; // already proposed or decided
-    const note = notes.get(it.pageId)!;
-    // Already proposed from the transcript pasted into this meeting ("Add Transcription", lib/transcript.ts):
-    if (note.taskId && (S.suggestions ?? []).some((x) => x.key.startsWith(`transcript:${note.taskId}:`) && sameAction(x.title, it.text))) continue;
-    const meeting = note.taskId ? meetings.get(note.taskId) : undefined;
-    added.push({
-      id: uid(), source: "notes", key: it.key, status: "pending", title: it.text,
-      desc: mdToHtml([`**From** ${esc(note.title)}`, esc(note.summary ?? "")].filter(Boolean).join("\n\n")),
-      why: `Action item in ${note.kind === "daily" ? "your daily log" : `your ${note.kind} notes`}${meeting ? ` from “${meeting.title}”` : ""}`.slice(0, 200),
-      due: it.due, pri: it.priority, ...(it.effort && { loe: it.effort }), accountId: note.accountId ?? null,
-      ...(note.people?.length && { people: note.people }), ...(c.tag && { tags: [c.tag] }),
-      from: note.title, url: note.url, noteId: note.id, created: now,
-    });
-  }
-  const removedT: string[] = [];
-  if (r.complete) for (const [pid, n] of notes) if (!r.listed.has(pid)) { notes.delete(pid); removedT.push(n.title); }
-  for (const [pid, n] of notes) { // pages that weren't re-read: keep their title in step with the listing
-    const l = r.listed.get(pid);
-    if (l && n.synced !== now && l.title !== n.title) notes.set(pid, { ...n, title: l.title });
-  }
-  return { state: { ...S, notes: [...notes.values()], suggestions: [...(S.suggestions ?? []), ...added] }, added, createdT, updatedT, removedT };
-}
+// ---------- applying the mirror: lib/notesMirror.ts (pure) ----------
+export { applyMirror } from "./notesMirror";
 
 /** Customer meetings that ended (yesterday, or earlier today) with no notes page: a ghost task to file them, once each. */
 export function applyReminders(S: State, now = new Date()) {
   const c = cfg();
   const keys = new Set((S.suggestions ?? []).map((x) => x.key));
-  const noted = new Set((S.notes ?? []).map((n) => n.taskId).filter(Boolean));
+  const noted = new Set((S.docs ?? []).filter((d) => d.kind).flatMap((d) => d.links.filter((l) => l.type === "task").map((l) => l.id)));
   const added: Suggestion[] = [];
   for (const t of S.tasks) {
     if (!t.meeting || !t.accountId || !t.due || noted.has(t.id)) continue;
@@ -179,7 +150,7 @@ export async function transcriptFiling(file: string): Promise<{ state: "waiting"
 /** Inbox → mirror → reminders. Throws (and records the error) when the mirror fails; inbox errors are reported, not thrown. */
 export async function runNotes(opts: { dryRun?: boolean } = {}): Promise<NotesResult> {
   if (g.__notesRunning) return g.__notesRunning;
-  const run = (async () => {
+  const run = aiRun("notes-sync", "ghost-notes", async () => {
     try {
       const c = cfg();
       if (!c.enabled) throw new Error("Notes sync is off (NOTES_SYNC=off in .env.local).");
@@ -187,14 +158,28 @@ export async function runNotes(opts: { dryRun?: boolean } = {}): Promise<NotesRe
       if (!opts.dryRun) inbox = await fileInbox(c.pkg, contextOf(await load())).catch((e) => { inboxErr = explain(e); return null; });
 
       const S0 = await load();
-      const known = Object.fromEntries((S0.notes ?? []).map((n) => [n.pageId, n.updated ?? ""]));
+      const known = Object.fromEntries((S0.docs ?? []).filter((d) => d.kind).map((d) => [d.ref, d.updated ?? ""]));
       const knownItems: Record<string, { key: string; title: string }[]> = {};
       for (const x of S0.suggestions ?? []) if (x.key.startsWith("notes:")) (knownItems[x.key.split(":")[1]] ??= []).push({ key: x.key, title: x.title });
-      const r = await mirrorNotes(c.pkg, contextOf(S0), known, knownItems);
+      const knownQuestions: Record<string, string[]> = {};
+      for (const q of S0.questions ?? []) (knownQuestions[q.pageId] ??= []).push(q.key);
+      const r = await mirrorNotes(c.pkg, contextOf(S0), known, knownItems, knownQuestions);
 
       let out!: ReturnType<typeof applyMirror>, rem!: ReturnType<typeof applyReminders>;
       const step = (s: State) => { out = applyMirror(s, r); rem = c.remind ? applyReminders(out.state) : { state: out.state, added: [] }; return rem.state; };
-      if (opts.dryRun) step(S0); else await mutate(step, "notes-sync");
+      if (opts.dryRun) step(S0); else {
+        await mutate(step, "notes-sync");
+        // Bodies the mirror read, for the doc pane. Keyed by doc id and stamped with the page's version.
+        const S1 = await load();
+        for (const p of r.pages) {
+          const d = (S1.docs ?? []).find((x) => x.app === "confluence" && x.ref === p.pageId), body = r.bodies?.[p.pageId];
+          if (d && body) await saveContent(d, body).catch(() => {});
+        }
+      }
+      // Questions: post the new ones as highlighted comments, read replies, apply answers. Its failures don't fail the sync.
+      const qrun = opts.dryRun ? null : await runQuestions().catch((e) => ({ failed: [explain(e)] }) as Partial<QuestionsRun>);
+      // Library docs (Slides, Sheets, Docs… added by URL) not read in the last 20 hours. Failures don't fail the sync.
+      const docReads = opts.dryRun ? null : await refreshStale().catch((e) => ({ read: 0, failed: [explain(e)] }));
 
       const done: NotesResult = {
         at: new Date().toISOString(), ...(opts.dryRun && { dryRun: true }), pages: r.listed.size, read: r.pages.length,
@@ -202,8 +187,10 @@ export async function runNotes(opts: { dryRun?: boolean } = {}): Promise<NotesRe
         reminders: rem.added.length, rejected: r.rejected,
         ...((out.createdT.length || out.updatedT.length) && { titles: [...out.createdT, ...out.updatedT] }),
         ...((out.added.length || rem.added.length) && { suggestedTitles: [...out.added, ...rem.added].map((x) => x.title) }),
+        ...((out.asked.length || qrun) && { questions: { asked: out.asked.map((q) => `${q.pageTitle}: ${q.question}`), ...qrun } }),
         ...((inbox || inboxErr) && { inbox: { filed: inbox?.filed.map((f) => f.title) ?? [], skipped: inbox?.skipped.map((s) => `${s.name}: ${s.reason}`) ?? [], ...(inboxErr && { error: inboxErr }) } }),
         ...([inbox?.note, r.note].filter(Boolean).length && { note: [inbox?.note, r.note].filter(Boolean).join(" ") }),
+        ...(docReads && (docReads.read || docReads.failed.length) && { docs: docReads }),
         costUsd: (inbox?.costUsd ?? 0) + (r.costUsd ?? 0),
       };
       if (!opts.dryRun) {
@@ -218,7 +205,7 @@ export async function runNotes(opts: { dryRun?: boolean } = {}): Promise<NotesRe
     } finally {
       g.__notesRunning = undefined;
     }
-  })();
+  });
   g.__notesRunning = run;
   markStart("notes");
   return run;

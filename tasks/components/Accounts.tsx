@@ -1,6 +1,6 @@
 "use client";
 import { useState, type CSSProperties } from "react";
-import { ArrowRight, Building2, Copy, ExternalLink, Globe, HeartPulse, Mail, NotebookPen, Pencil, Plus, Trash2, Users, X } from "lucide-react";
+import { ArrowRight, Building2, Copy, ExternalLink, FolderKanban, Globe, HeartPulse, Mail, NotebookPen, Pencil, Plus, Trash2, Users, X } from "lucide-react";
 import { copy, useContextMenu, type MenuItem } from "./interact";
 import { askItems, ctxItem, useAsk } from "./ask";
 import RichEditor from "./RichEditor";
@@ -8,6 +8,8 @@ import { HEALTH_ICON } from "./healthIcons";
 import { IconButton, Tile } from "./ui";
 import { HEALTH, TIERS, dateLabel, daysUntil, initials, money, sortTasks, uid, type Account, type Health, type State } from "@/lib/model";
 import { dialog } from "./Feedback";
+import ClaudeContext from "./ClaudeContext";
+import AccountOverview from "./AccountOverview";
 
 const short = (d: string) => new Date(d + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
@@ -103,10 +105,17 @@ export function AccountsOverview({ S, open, add, update, remove }: {
   );
 }
 
-export function AccountPanel({ acct: a, update, remove }: { acct: Account; update: (p: Partial<Account>) => void; remove: () => void }) {
+export function AccountPanel({ acct: a, S, update, remove, openProject, linkProject }: {
+  acct: Account; S: State; update: (p: Partial<Account>) => void; remove: () => void;
+  openProject: (id: string) => void; linkProject: (projectId: string, accountId: string | null) => void;
+}) {
   const setContact = (id: string, p: Partial<Account["contacts"][number]>) => update({ contacts: a.contacts.map((c) => (c.id === id ? { ...c, ...p } : c)) });
+  const projects = S.projects.filter((p) => p.accountId === a.id);
+  const others = S.projects.filter((p) => p.accountId !== a.id);
   return (
     <section className="acct-card">
+     <div className="acct-layout">
+      <div className="acct-main">
       <div className="acct-fields">
         <label>Health</label>
         <div className="seg">
@@ -156,12 +165,40 @@ export function AccountPanel({ acct: a, update, remove }: { acct: Account; updat
           <h3><NotebookPen size={15} />Notes</h3>
           <RichEditor key={a.id} value={a.notes} variant="compact" placeholder="Account notes, context, next steps…" onChange={(notes) => update({ notes })} />
         </div>
+        <div className="section">
+          <h3><FolderKanban size={15} />Projects<span className="count">{projects.length || ""}</span></h3>
+          <div className="acct-projects">
+            {projects.map((p) => {
+              const n = S.tasks.filter((t) => !t.done && t.projId === p.id).length;
+              return (
+                <div className="acct-project" key={p.id}>
+                  <button type="button" className="as-btn" onClick={() => openProject(p.id)}>
+                    <span className="dot" style={{ background: p.color }} /><strong>{p.name}</strong>
+                    <small className="muted">{[p.desc, n ? `${n} open` : ""].filter(Boolean).join(" · ")}</small>
+                  </button>
+                  <IconButton label="Unlink project" className="danger" onClick={() => linkProject(p.id, null)}><X size={14} /></IconButton>
+                </div>
+              );
+            })}
+            {others.length > 0 && (
+              <select className="sub-add" value="" aria-label="Link a project" onChange={(e) => { if (e.target.value) linkProject(e.target.value, a.id); }}>
+                <option value="">+ Link a project…</option>
+                {others.map((p) => <option key={p.id} value={p.id}>{p.name}{p.accountId ? ` (now ${S.accounts.find((x) => x.id === p.accountId)?.name ?? "another account"})` : ""}</option>)}
+              </select>
+            )}
+            {!projects.length && !others.length && <p className="muted">No projects yet.</p>}
+          </div>
+        </div>
+        <ClaudeContext key={a.id} type="account" id={a.id} />
       </div>
 
       <div className="acct-actions">
         <button type="button" className="tbtn" onClick={async () => { const n = await dialog.prompt("Rename account", { value: a.name }); if (n && n !== a.name) update({ name: n }); }}><Pencil size={13} />Rename</button>
         <button type="button" className="tbtn danger" onClick={async () => { if (await dialog.confirm(`Delete ${a.name}?`, { body: "Its tasks stay, unlinked from the account.", okLabel: "Delete account", danger: true })) remove(); }}><Trash2 size={13} />Delete account</button>
       </div>
+      </div>
+      <AccountOverview key={a.id} accountId={a.id} />
+     </div>
     </section>
   );
 }

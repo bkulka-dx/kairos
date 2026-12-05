@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { Building2, CalendarDays, ChartColumn, ChevronRight, FolderClosed, ListChecks, ListTodo, Network, PanelLeft, Pencil, Plus, Redo2, SearchX, Settings as SettingsIcon, ShieldCheck, Sparkles, Tag, Target, Ticket as TicketIcon, Undo2, UserRound, Users } from "lucide-react";
+import { Building2, CalendarDays, ChartColumn, Files, ChevronRight, FolderClosed, ListChecks, ListTodo, Network, PanelLeft, Pencil, Plus, Redo2, SearchX, Settings as SettingsIcon, ShieldCheck, Sparkles, Tag, Target, Ticket as TicketIcon, Undo2, UserRound, Users } from "lucide-react";
 import Calendar, { type CalMode } from "@/components/Calendar";
 import TagsManager from "@/components/Tags";
 import SettingsPage from "@/components/Settings";
@@ -21,7 +21,11 @@ import TicketsPage from "@/components/TicketsPage";
 import RulesPage, { RulesStrip } from "@/components/Rules";
 import { TicketDetail } from "@/components/Tickets";
 import PersonDetail from "@/components/PersonDetail";
-import NotesSection from "@/components/Notes";
+import LinkedDocs from "@/components/LinkedDocs";
+import DocsPage from "@/components/DocsPage";
+import { onOpenDoc } from "@/components/docUi";
+import NoteQuestions from "@/components/NoteQuestions";
+import { Dock, useDock } from "@/components/Dock";
 import { InspectProvider, personSel, selOf, ticketSel, useInspectTrail, type Inspect } from "@/components/inspect";
 import TodayBoard from "@/components/TodayBoard";
 import { taskRenderers } from "@/components/BotCards";
@@ -39,16 +43,16 @@ import { fmtMin, roomPlan } from "@/lib/capacity";
 import GhostTasks from "@/components/GhostTasks";
 import { TaskPickerHost } from "@/components/TaskPicker";
 import {
-  COLORS, LOE, LOE_SIZES, VIEW_COLORS, addDays, allTags, dateLabel, applyFilters, defaultDisplay, groupTasks, initials, inView, migrate, parse, sortTasks, uid,
+  COLORS, LOE, LOE_SIZES, VIEW_COLORS, addDays, allTags, dateLabel, applyFilters, defaultDisplay, dropLabel, groupTasks, initials, inView, migrate, parse, sortTasks, uid,
   type Account, type Display, type Loe, type Person, type Project, type Settings, type State, type Task,
 } from "@/lib/model";
 
 const BUILTIN = {
   today: ["Today", CalendarDays], all: ["Tasks", ListTodo],
   tickets: ["Tickets", TicketIcon], accounts: ["Accounts", Building2], people: ["People", Users], tags: ["Tags", Tag], settings: ["Settings", SettingsIcon], analytics: ["Analytics", ChartColumn], rules: ["Rules", ShieldCheck],
-  org: ["Org charts", Network],
+  org: ["Org charts", Network], docs: ["Docs", Files],
 } as const;
-const PAGES = ["tickets", "accounts", "people", "org", "tags", "settings", "analytics", "rules"];
+const PAGES = ["tickets", "docs", "accounts", "people", "org", "tags", "settings", "analytics", "rules"];
 const LAYOUTS = [["list", "List"], ["day", "Day"], ["week", "Week"], ["month", "Month"]] as const;
 type Layout = (typeof LAYOUTS)[number][0];
 const DISPLAY_KEY = "tasks-display-v2"; // v2: "all" became the do-order Tasks list
@@ -57,11 +61,13 @@ const BOT_KEY = "tasks-bot-open";
 const NAV_RAIL_KEY = "tasks-nav-rail";
 const LAYOUT_KEY = "tasks-layout";
 const RETIRED = ["inbox", "upcoming", "calendar"]; // merged into "all" (Tasks); calendar is now a Tasks layout
+const RENAMED: Record<string, string> = { notes: "docs" }; // old view keys in saved links
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export default function App() {
   const { S, upd, replace, status, history: undoStack } = useStore();
   const [view, setView] = useState("today");
+  const [docSel, setDocSel] = useState<string | null>(null); // the doc open in the Docs page's pane
   // Org charts: the org to open first when arriving from an account or person page (else the last one viewed).
   const [orgStart, setOrgStart] = useState<string | null>(null);
   // Secondary tab on Today, projects and initiatives: the task list, or charts for that view. Sticky across those views.
@@ -103,6 +109,11 @@ export default function App() {
     return n;
   });
   const [botOpen, setBotOpen] = useState(false);
+  // The inspection pane and benbot share the right side, tabbed or split (components/Dock.tsx).
+  const dock = useDock();
+  const botBehind = useRef(false); // benbot is open but its tab is behind the inspection pane's
+  const showDetail = dock.show;
+  useEffect(() => { if (sel) showDetail("detail"); }, [sel, showDetail]); // inspecting something brings its tab forward
   // Chat state lives here (not in the panel) so right-click → Ask can reach it while the panel is closed.
   const bot = useBenbot({ endpoint: "/api/benbot", storageKey: "tasks-benbot", augment: settings.augment });
   const recentEdits = useRef<string[]>([]); // newest first, from undo labels; sent as context at High+
@@ -134,7 +145,8 @@ export default function App() {
     try { const l = localStorage.getItem(LAYOUT_KEY); if (LAYOUTS.some(([k]) => k === l)) setLayoutRaw(l as Layout); } catch {}
     const h = new URLSearchParams(location.hash.slice(1));
     if (h.get("v") === "calendar") setLayoutRaw("week");
-    if (h.get("v")) setView(RETIRED.includes(h.get("v")!) ? "all" : h.get("v")!);
+    if (h.get("v")) setView(RETIRED.includes(h.get("v")!) ? "all" : RENAMED[h.get("v")!] ?? h.get("v")!);
+    if (h.get("d")) setDocSel(h.get("d"));
     if (h.get("t")) setSel(h.get("t"));
     if (h.get("tab") === "analytics") setTab("analytics");
     if (h.get("capture")) {
@@ -149,19 +161,26 @@ export default function App() {
   useEffect(() => {
     if (!today) return;
     const tabbed = view === "today" || view.startsWith("p:") || view.startsWith("i:");
-    history.replaceState(null, "", "#" + new URLSearchParams({ v: view, ...(tabbed && tab === "analytics" ? { tab } : {}), ...(sel ? { t: sel } : {}) }));
-  }, [view, sel, today, tab]);
+    history.replaceState(null, "", "#" + new URLSearchParams({ v: view, ...(tabbed && tab === "analytics" ? { tab } : {}), ...(view === "docs" && docSel ? { d: docSel } : {}), ...(sel ? { t: sel } : {}) }));
+  }, [view, sel, today, tab, docSel]);
+  // A doc opened from anywhere (Linked docs on a task, ticket, account or person) opens in the Docs page's pane.
+  useEffect(() => onOpenDoc((id) => { setDocSel(id); setView("docs"); setNavOpen(false); }), []);
   useEffect(() => { try { localStorage.setItem(DISPLAY_KEY, JSON.stringify(displays)); } catch {} }, [displays]);
   useEffect(() => {
     const l = undoStack.undoLabel;
     if (l && recentEdits.current[0] !== l) recentEdits.current = [l, ...recentEdits.current.filter((x) => x !== l)].slice(0, 10);
   }, [undoStack.undoLabel]);
-  const toggleBot = (open?: boolean) => setBotOpen((o) => {
+  const toggleBot = (open?: boolean) => {
+    if (open !== false) dock.show("bot");
+    // ⌘J with benbot open behind the other tab brings it forward instead of closing it.
+    if (open === undefined && botBehind.current) { setTimeout(() => document.querySelector<HTMLTextAreaElement>(".bb-composer textarea")?.focus(), 50); return; }
+    setBotOpen((o) => {
     const n = open ?? !o;
     try { localStorage.setItem(BOT_KEY, n ? "1" : "0"); } catch {}
     if (n) setTimeout(() => document.querySelector<HTMLTextAreaElement>(".bb-composer textarea")?.focus(), 50);
     return n;
-  });
+    });
+  };
   const setLayout = (l: Layout) => { setLayoutRaw(l); try { localStorage.setItem(LAYOUT_KEY, l); } catch {} };
   const updSettings = (p: Partial<Settings>) => setSettings((x) => {
     const n = { ...x, ...p };
@@ -249,6 +268,9 @@ export default function App() {
   const { personId: selPersonId, ticketId: selTicketId } = selOf(sel);
   const selPerson = selPersonId ? S.people.find((x) => x.id === selPersonId) : undefined;
   const selTicket = selTicketId ? S.tickets.find((x) => x.id === selTicketId) : undefined;
+  const detailOpen = !!(selTask || selPerson || selTicket);
+  const dockMode = dock.modeFor(detailOpen && botOpen);
+  botBehind.current = botOpen && dockMode === "tabbed" && dock.tab !== "bot";
   const inspect: Inspect = {
     task: setSel, person: (id) => setSel(personSel(id)), ticket: (id) => setSel(ticketSel(id)), close: () => setSel(null), selected: sel,
     back: trail.back, forward: trail.forward, canBack: trail.canBack, canForward: trail.canForward,
@@ -294,14 +316,14 @@ export default function App() {
     if (!p.title) return;
     const task: Task = {
       id: uid(), title: p.title, desc: "", done: false, due: p.due, pri: p.pri || 4, recur: p.recur, ...(p.loe && { loe: p.loe }),
-      projId: parent.projId, initId: parent.initId, accountId: parent.accountId, people: parent.people, tags: p.tags.length ? p.tags : undefined, parentId: parent.id, created: Date.now(),
+      projId: parent.projId, initId: parent.initId, accountId: parent.accountId, people: parent.people, tags: p.tags.length ? p.tags : undefined, parentId: parent.id, created: Date.now(), origin: "manual",
     };
     upd((s) => ({ ...s, tasks: [...s.tasks, task] }), "Add subtask");
   };
   const addDxTask = (t: NewDxTask) => upd((s) => ({
     ...s, tasks: [...s.tasks, {
       id: uid(), title: t.title, desc: t.desc ?? "", done: false, due: null, pri: 3, projId: null, initId: null,
-      accountId: t.accountId, tags: ["dx"], created: Date.now(),
+      accountId: t.accountId, tags: ["dx"], created: Date.now(), origin: "manual",
     }],
   }), "Add task");
   const toggle = (t: Task) => patch(t.id, { done: !t.done });
@@ -335,7 +357,6 @@ export default function App() {
     setProjects((ps) => ps.map((p) => (p.id === projId ? { ...p, initiatives: [...p.initiatives, { id, name }] } : p)), "Add initiative");
 
   const a: SidebarActions = {
-    addAccount,
     addProject: () => setProjModal("new"),
     editProject: (id) => setProjModal(id),
     addInit: async (projId) => { const name = await ask("New initiative", "", "Initiative name"); if (name) { const id = uid(); addInitiative(projId, name, id); go("i:" + id); } },
@@ -351,7 +372,6 @@ export default function App() {
       undoable(`Deleted initiative “${i?.name ?? ""}”`);
       if (view === "i:" + id) go("p:" + projId);
     },
-    updAccount,
   };
   const backup = {
     exportData: () => {
@@ -424,7 +444,7 @@ export default function App() {
       id: uid(), title: p.title, desc: "", done: false, due, pri: p.pri || (useClaude ? 4 : qp),
       ...((p.loe || (!useClaude && ql)) && { loe: (p.loe || ql) as Loe }),
       projId: proj?.id ?? null, initId, recur: p.recur, accountId: acct?.id ?? null, tags: tags.length ? tags : undefined,
-      people: viewPerson ? [viewPerson.id] : undefined, created: Date.now(),
+      people: viewPerson ? [viewPerson.id] : undefined, created: Date.now(), origin: useClaude ? "claude" : "manual",
     };
     upd((s) => ({ ...s, projects, accounts, tasks: [...s.tasks, task] }), "Add task");
     setDraft(""); setQp(4); setQl(""); setFlip(false); composer.current?.focus();
@@ -524,10 +544,19 @@ export default function App() {
       }) },
     }] : []),
   ];
-  /** Right-click → Ask benbot. A preset question sends now; otherwise the item is attached and the composer focused. */
-  const askBot: Ask = (item, prompt) => {
+  /**
+   * Ask benbot. A preset question sends now; otherwise the item is attached and the composer focused. `fresh` (right-click
+   * menus) starts a new chat first; a chat that's still answering keeps going in the background (benbot runs several at once).
+   */
+  const askBot: Ask = (item, prompt, { fresh = false, skill } = {}) => {
     toggleBot(true);
     const pinned = { ...item, pinned: true };
+    if (fresh) {
+      bot.newChat();
+      if (prompt) { bot.clearStaged(); bot.send(prompt, { context: [pinned, ...botContext.filter((c) => c.id !== item.id)], skill }); }
+      else bot.stage({ context: [item], replace: true });
+      return;
+    }
     if (prompt && !bot.busy) {
       const staged = (bot.staged?.context ?? []).filter((c) => c.id !== item.id);
       bot.send(prompt, { context: [pinned, ...staged, ...botContext.filter((c) => c.id !== item.id && !staged.some((x) => x.id === c.id))] });
@@ -544,13 +573,15 @@ export default function App() {
     else if (type === "account") go("a:" + id);
   };
   const botRenderers = taskRenderers({ S, today, selected: sel, open: setSel, toggle, upd });
-  const taskActions: TaskActions = { S, open: setSel, patch, remove: removeTask, cancelMeeting, addSubtask, filing: filingIds };
+  const reparent = (id: string, parentId: string | null) =>
+    upd((s) => ops.reparentTask(s, id, parentId), parentId ? `Make subtask of “${S.tasks.find((x) => x.id === parentId)?.title ?? "task"}”` : "Make top-level task");
+  const taskActions: TaskActions = { S, open: setSel, patch, remove: removeTask, cancelMeeting, addSubtask, reparent, filing: filingIds };
   const deleteAccount = (x: Account) => { upd((s) => ops.deleteAccount(s, x.id), "Delete account"); undoable(`Deleted account “${x.name}”`); };
 
   return (
     <SmartLinkProvider value={smartLinks}>
     <AskProvider value={askBot}><InteractionLayer><TaskActionsProvider value={taskActions}><InspectProvider value={inspect}>
-    <div className={`app ${navRail ? "nav-rail" : ""} ${selTask || selPerson || selTicket ? "has-detail" : ""} ${botOpen ? "has-bot" : ""} ${calMode || charts || view === "analytics" || view === "tags" || view === "accounts" || view === "people" || view === "org" || view === "tickets" || view === "rules" ? "wide" : ""}`} style={{ "--view": viewColor } as CSSProperties}>
+    <div className={`app ${navRail ? "nav-rail" : ""} ${detailOpen ? "has-detail" : ""} ${botOpen ? "has-bot" : ""} ${dockMode === "tabbed" ? "dock-tabbed" : dockMode === "split" && dock.order[0] === "bot" ? "dock-swap" : ""} ${calMode || charts || view === "analytics" || view === "tags" || view === "accounts" || view === "people" || view === "org" || view === "tickets" || view === "docs" || view === "rules" ? "wide" : ""}`} style={{ "--view": viewColor } as CSSProperties}>
       <Sidebar S={S} view={view} go={go} count={count} status={status} open={navOpen} a={a} collapsed={navRail && !navOpen} toggleCollapsed={toggleRail} />
       {navOpen && <div className="scrim" onClick={() => setNavOpen(false)} />}
 
@@ -598,12 +629,13 @@ export default function App() {
           )}
 
           {viewPerson && <PersonPanel p={viewPerson} S={S} update={(p) => updPerson(viewPerson.id, p)} />}
-          {viewPerson && <NotesSection S={S} by={{ personId: viewPerson.id }} limit={5} className="page-notes" />}
+          {viewPerson && <LinkedDocs S={S} upd={upd} type="person" id={viewPerson.id} limit={5} className="page-notes" />}
           {viewPerson && <h2 className="section-title">Tasks</h2>}
-          {viewAcct && <AccountPanel acct={viewAcct} update={(p) => updAccount(viewAcct.id, p)}
+          {viewAcct && <AccountPanel acct={viewAcct} S={S} update={(p) => updAccount(viewAcct.id, p)} openProject={(id) => go("p:" + id)}
+            linkProject={(pid, aid) => setProjects((ps) => ps.map((x) => (x.id === pid ? { ...x, accountId: aid } : x)), aid ? "Link project" : "Unlink project")}
             remove={() => { upd((s) => ops.deleteAccount(s, viewAcct.id), "Delete account"); undoable(`Deleted account “${viewAcct.name}”`); go("accounts"); }} />}
           {viewAcct && <DxPanel key={viewAcct.id} acct={viewAcct} update={(p) => updAccount(viewAcct.id, p)} addTask={addDxTask} />}
-          {viewAcct && <NotesSection S={S} by={{ accountId: viewAcct.id }} limit={5} className="page-notes" />}
+          {viewAcct && <LinkedDocs S={S} upd={upd} type="account" id={viewAcct.id} limit={5} className="page-notes" />}
           {viewAcct && <h2 className="section-title">Tasks</h2>}
           {view === "today" && !charts && <RulesStrip S={S} today={today} go={go} open={setSel} />}
           {view === "today" && !charts && <TodayBoard S={S} today={today} claude={settings.claude} open={setSel} />}
@@ -651,6 +683,7 @@ export default function App() {
             </p>}
           </>}
           {((view === "today" && !charts) || (view === "all" && !calMode)) && <GhostTasks S={S} today={today} upd={upd} open={setSel} undoable={undoable} />}
+          {view === "today" && !charts && <NoteQuestions S={S} compact />}
           {charts ? (
             <ScopeAnalytics S={S} today={today} openInitiative={(id) => go("i:" + id)}
               scope={view === "today" || !viewProj ? { kind: "today" } : viewInit ? { kind: "initiative", projId: viewProj.id, initId: viewInit.id } : { kind: "project", projId: viewProj.id }} />
@@ -659,6 +692,8 @@ export default function App() {
               selected={sel} onOpen={setSel} onToggle={toggle} onMove={(id, date) => patch(id, { due: date })} />
           ) : view === "tickets" ? (
             <TicketsPage S={S} />
+          ) : view === "docs" ? (
+            <DocsPage S={S} upd={upd} sel={docSel} setSel={setDocSel} openAccount={(id) => go("a:" + id)} />
           ) : view === "rules" ? (
             <RulesPage S={S} upd={upd} open={setSel} />
           ) : view === "analytics" ? (
@@ -684,7 +719,9 @@ export default function App() {
             <PeopleManager S={S} add={addPerson} open={(id) => go("u:" + id)} update={updPerson} remove={(id) => { const p = S.people.find((x) => x.id === id); upd((s) => ops.deletePerson(s, id), "Delete person"); undoable(`Deleted ${p?.name ?? "person"}`); }} />
           ) : shown.length ? (
             <TaskList groups={groups} S={S} today={today} selected={sel} onOpen={setSel} onToggle={toggle}
-              hideProject={inProject || d.group === "project"} hideInit={d.group === "project" || !!viewInit} hideAcct={!!viewAcct || d.group === "account"} />
+              hideProject={inProject || d.group === "project"} hideInit={d.group === "project" || !!viewInit} hideAcct={!!viewAcct || d.group === "account"}
+              rowSort={d.group === "none" ? d.sort : undefined} dragGroups={() => groupTasks(shown, d.group, S, view, today, true)}
+              onMove={(t, p) => { patch(t.id, p); undoable(`Moved “${t.title.length > 40 ? t.title.slice(0, 39) + "…" : t.title}” to ${dropLabel(p, S)}`); }} />
           ) : (
             <div className="empty">
               <Tile color={viewColor} size={52}>{filtersOn ? <SearchX size={24} /> : <Sparkles size={24} />}</Tile>
@@ -695,36 +732,42 @@ export default function App() {
         </div>
       </main>
 
-      {selTask && (
-        <TaskDetail task={selTask} S={S} patch={patch} addInitiative={addInitiative} open={setSel}
-          addSubtask={(text) => addSubtask(selTask, text)} remove={removeTask} createPerson={createPerson} upd={upd}
-          onClose={() => setSel(null)} />
-      )}
-      {selPerson && (
-        <PersonDetail p={selPerson} S={S} patch={patch} update={(p) => updPerson(selPerson.id, p)} openPage={() => { go("u:" + selPerson.id); }}
-          remove={() => { const name = selPerson.name; setSel(null); upd((s) => ops.deletePerson(s, selPerson.id), "Delete person"); undoable(`Deleted ${name}`); }} />
-      )}
-      {selTicket && <TicketDetail x={selTicket} S={S} upd={upd} patch={patch} />}
-      {botOpen ? (
-        <BenbotPanel bot={bot} storageKey="tasks-benbot" onClose={() => toggleBot(false)} context={botContext} renderers={botRenderers}
-          linkTitles={linkTitles} favicon={faviconUrl} onOpenRef={smartLinks.openRef} openExternal={openInChrome} refAvatar={smartLinks.refAvatar}
-          toolLabels={(name, input) => {
-            const t = name.replace(/^mcp__tasks__/, "");
-            if (t === name) return null;
-            const title = typeof input.task_id === "string" ? S.tasks.find((x) => x.id === input.task_id)?.title : undefined;
-            const labels: Record<string, string> = {
-              list_tasks: "Looked at tasks", get_task: "Opened task", create_task: "Created task", quick_add: "Added task", update_task: "Updated task",
-              update_tasks: "Updated tasks", delete_tasks: "Deleted tasks",
-              complete_task: "Completed task", delete_task: "Deleted task", add_comment: "Commented", list_projects: "Looked at projects",
-              list_accounts: "Looked at accounts", get_account: "Opened account", get_analytics: "Pulled analytics", list_calendar_events: "Checked calendar",
-              get_capacity: "Checked capacity", size_tasks: "Sized tasks", set_day_capacity: "Set workday hours",
-            };
-            return labels[t] ? { label: labels[t], detail: title ?? (typeof input.title === "string" ? input.title : typeof input.account === "string" ? input.account : undefined), kind: /^(list|get)/.test(t) ? "context" : "action", favicon: "app" } : null;
-          }}
-          suggestions={view === "today" ? ["What should I focus on today?", "Does today fit my capacity?", "Which accounts need attention?"]
-            : selTask ? ["Break this task into subtasks", "Draft a follow-up note for this", "When should I do this?"]
-              : ["What's on this page?", "Add a task for me", "Show my P1s"]} />
-      ) : (
+      <Dock dock={dock} panes={[
+        { id: "detail", open: detailOpen, close: () => setSel(null),
+          label: selTask?.title || selPerson?.name || selTicket?.title || "Details",
+          icon: selPerson ? <UserRound size={14} /> : selTicket ? <TicketIcon size={14} /> : <ListTodo size={14} />,
+          node: detailOpen && (
+            selTask ? (
+              <TaskDetail task={selTask} S={S} patch={patch} addInitiative={addInitiative} open={setSel}
+                addSubtask={(text) => addSubtask(selTask, text)} remove={removeTask} createPerson={createPerson} upd={upd}
+                onClose={() => setSel(null)} />
+            ) : selPerson ? (
+              <PersonDetail p={selPerson} S={S} patch={patch} upd={upd} update={(p) => updPerson(selPerson.id, p)} openPage={() => { go("u:" + selPerson.id); }}
+                remove={() => { const name = selPerson.name; setSel(null); upd((s) => ops.deletePerson(s, selPerson.id), "Delete person"); undoable(`Deleted ${name}`); }} />
+            ) : selTicket ? <TicketDetail x={selTicket} S={S} upd={upd} patch={patch} /> : null
+          ) },
+        { id: "bot", open: botOpen, close: () => toggleBot(false), label: bot.title || "benbot", icon: <BenbotIcon size={16} />, node: botOpen && (
+            <BenbotPanel bot={bot} storageKey="tasks-benbot" onClose={() => toggleBot(false)} context={botContext} renderers={botRenderers}
+              linkTitles={linkTitles} favicon={faviconUrl} onOpenRef={smartLinks.openRef} openExternal={openInChrome} refAvatar={smartLinks.refAvatar}
+              toolLabels={(name, input) => {
+                const t = name.replace(/^mcp__tasks__/, "");
+                if (t === name) return null;
+                const title = typeof input.task_id === "string" ? S.tasks.find((x) => x.id === input.task_id)?.title : undefined;
+                const labels: Record<string, string> = {
+                  list_tasks: "Looked at tasks", get_task: "Opened task", create_task: "Created task", quick_add: "Added task", update_task: "Updated task",
+                  update_tasks: "Updated tasks", delete_tasks: "Deleted tasks",
+                  complete_task: "Completed task", delete_task: "Deleted task", add_comment: "Commented", list_projects: "Looked at projects",
+                  list_accounts: "Looked at accounts", get_account: "Opened account", get_analytics: "Pulled analytics", list_calendar_events: "Checked calendar",
+                  get_capacity: "Checked capacity", size_tasks: "Sized tasks", set_day_capacity: "Set workday hours",
+                };
+                return labels[t] ? { label: labels[t], detail: title ?? (typeof input.title === "string" ? input.title : typeof input.account === "string" ? input.account : undefined), kind: /^(list|get)/.test(t) ? "context" : "action", favicon: "app" } : null;
+              }}
+              suggestions={view === "today" ? ["What should I focus on today?", "Does today fit my capacity?", "Which accounts need attention?"]
+                : selTask ? ["Break this task into subtasks", "Draft a follow-up note for this", "When should I do this?"]
+                  : ["What's on this page?", "Add a task for me", "Show my P1s"]} />
+        ) },
+      ]} />
+      {!botOpen && (
         <button type="button" className="bot-fab" onClick={() => toggleBot(true)} data-tip="Ask benbot (⌘J)" aria-label="Open benbot"><BenbotIcon size={44} variant="tile" /></button>
       )}
       <div className={`undo-fab ${undoStack.canUndo || undoStack.canRedo ? "" : "is-idle"}`} role="toolbar" aria-label="History">

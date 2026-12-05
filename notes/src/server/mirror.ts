@@ -7,7 +7,8 @@
 //   - the summary and action-item text are plain text (the host escapes them before storing as HTML).
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { NoteKind } from "../index";
+import { ANSWER_MODELS, type AnswerPlan, type NoteKind, type QuestionField } from "../index";
+import { cleanFields, questionKey } from "./questions";
 import { runAgent } from "./agent";
 import type { NotesConfig } from "./config";
 import { captureFor, linkOf, listing, newSeen, READ, sameSite, SEARCH, sectionSearches, type Seen } from "./confluence";
@@ -27,11 +28,15 @@ export type MirroredPage = {
 /** `effort`: the user's effort to do it, as a t-shirt size (xs < 5 min, s < 30 min, m < 1 h, l < 2 h, xl < 4 h, epic < 8 h). */
 export const EFFORTS = ["xs", "s", "m", "l", "xl", "epic"] as const;
 export type ActionItem = { pageId: string; key: string; text: string; due: string | null; priority: number; effort?: (typeof EFFORTS)[number] };
+/** A question benbot wants to ask about a page, validated: the anchor is quoted from the page, the model is Haiku, Sonnet, Opus or a task. */
+export type AskedQuestion = { pageId: string; key: string; question: string; why: string; anchor?: string; fields: QuestionField[]; plan: AnswerPlan; planWhy: string; effect: "edit-note" | "reply" };
 export type MirrorResult = {
   pages: MirroredPage[]; // new or changed pages, validated
   items: ActionItem[]; // open action items the user owns, from those pages (the host de-duplicates by key)
+  questions: AskedQuestion[]; // questions to ask on those pages (the host de-duplicates by key)
   listed: Map<string, { title: string; kind: NoteKind }>; // every page the section searches returned
   complete: boolean; // every section's listing was complete, so pages missing from `listed` are gone
+  bodies: Record<string, string>; // page id → its body as read (markdown), for pages in `pages`
   rejected: number; note: string; costUsd?: number;
 };
 
@@ -42,6 +47,20 @@ const Item = z.object({
   priority: z.number().int().min(1).max(4).describe("1 urgent · 2 this week · 3 normal · 4 low"),
   effort: z.enum(EFFORTS).describe("The user's effort to do it, as a t-shirt size: xs under 5 min (trivial), s under 30 min, m under 1 h, l 1-2 h, xl 2-4 h, epic 4-8 h. When unsure, pick the larger."),
 });
+const Question = z.object({
+  question: z.string().describe("One short, specific question for the user, e.g. \"Who owns sending Acme the SSO guide?\""),
+  why: z.string().describe("One line: what it unblocks (e.g. \"The action item has no owner, so it can't become a task\")"),
+  anchor: z.string().nullable().describe("A short phrase copied EXACTLY from the page body that the question is about (3-12 words, plain text, no Markdown), so the comment can highlight it. Null if none fits."),
+  fields: z.array(z.object({
+    label: z.string(), kind: z.enum(["text", "longtext", "choice", "date", "yesno"]), options: z.array(z.string()).nullable(), required: z.boolean(),
+  })).describe("The form the user fills in: usually one field. Use choice (with options) or date or yesno when the answer is one of those."),
+  answer_model: z.enum([...ANSWER_MODELS, "task"]).describe(
+    "Who applies the answer once given. Pick the smallest that will do it well: haiku for a one-place edit (fill in an owner, a date, a number), " +
+    "sonnet when the answer must be merged into several places or a structured section, opus only for reconciling a long or messy page. " +
+    "task when acting on the answer takes the user's own work (research, a decision, contacting someone), not a page edit."),
+  model_why: z.string().describe("A few words on why that model"),
+  effect: z.enum(["edit-note", "reply"]).describe("edit-note: the answer should be written into the page; reply: only record it on the comment"),
+});
 const PageOut = z.object({
   page_id: z.string().describe("The page id exactly as the Confluence tool returned it"),
   date: z.string().nullable().describe("YYYY-MM-DD the meeting or day is about (from the title or body), else null"),
@@ -50,6 +69,7 @@ const PageOut = z.object({
   people: z.array(z.string()).describe("Ids from <people> the page is about or who attended. Empty if none match."),
   meeting_id: z.string().nullable().describe("For a meeting page: the id from <meetings> it's the notes for (same date, matching title or attendees), else null"),
   action_items: z.array(Item).describe("Open (unchecked) action items the user owns: assigned to the user, to \"me\"/\"I\", or to nobody. Not ones assigned to someone else, and not checked-off ones."),
+  questions: z.array(Question).describe("At most 2 questions for the user, only for real gaps that block acting on the page: an action item with no clear owner or date, an ambiguous account or person, a number or decision left unclear. Not ones already in <known_questions>. Usually empty."),
 });
 const Answer = z.object({
   listed: z.boolean().describe("Every section's page search ran"),
@@ -67,7 +87,7 @@ export const itemKey = (pageId: string, text: string) =>
  * Read the notes space and return new and changed pages with their action items.
  * `known`: page id → the `updated` you stored last time. `knownItems`: page id → action items already proposed (key, title).
  */
-export async function mirrorNotes(c: NotesConfig, ctx: NotesContext, known: Record<string, string>, knownItems: Record<string, { key: string; title: string }[]>): Promise<MirrorResult> {
+export async function mirrorNotes(c: NotesConfig, ctx: NotesContext, known: Record<string, string>, knownItems: Record<string, { key: string; title: string }[]>, knownQuestions: Record<string, string[]> = {}): Promise<MirrorResult> {
   const searches = sectionSearches(c);
   const system = `You read the user's notes in Confluence so their task manager can mirror them. Only read. Never create, edit, comment on, move or delete anything.
 
@@ -86,6 +106,7 @@ Steps:
    Meeting pages are titled "YYYY-MM-DD — Title". Account and person pages are running pages: summarize the current state and the latest log entries.
    Action items are task-list checkboxes ("- [ ]"), or lines under an "Action items" heading. Leave out checked ones ("- [x]") and ones owned by someone else.
    When an item is the same action as one in that page's <known_items>, set same_as to its key, even if the wording changed.
+   Questions: only when a gap really blocks acting on the page, at most 2 per page, never one already asked (<known_questions>). Most pages have none.
 6. Match accounts, people and meetings only when clearly right. When in doubt, leave them out.`;
   const prompt = [
     `<accounts>\n${JSON.stringify(ctx.accounts)}\n</accounts>`,
@@ -93,12 +114,13 @@ Steps:
     `<meetings>\n${JSON.stringify(ctx.meetings)}\n</meetings>`,
     `<known_pages>\n${JSON.stringify(known)}\n</known_pages>`,
     `<known_items>\n${JSON.stringify(knownItems)}\n</known_items>`,
+    `<known_questions>\n${JSON.stringify(knownQuestions)}\n</known_questions>`,
     `Today is ${ctx.today}. Sync my notes.`,
   ].join("\n\n");
 
   const seen = newSeen();
   const { answer, costUsd } = await runAgent({
-    app: "notes-mirror/0.1", model: c.model, system, prompt, maxTurns: 120, schema: Answer, need: [/atlassian/i],
+    app: "notes-mirror/0.1", feature: "notes-sync", model: c.model, system, prompt, maxTurns: 120, schema: Answer, need: [/atlassian/i],
     check: (tool, input) => (tool === SEARCH || tool === READ) && sameSite(c, input.cloudId) ? ""
       : "This sync is read-only: only Confluence's search and read tools, on the notes site, are available.",
     onResult: captureFor(seen, c),
@@ -107,15 +129,15 @@ Steps:
   const { missing } = listing(seen, c);
   if (!answer.listed || missing.length)
     throw new Error(`Couldn't list the notes pages${missing.length ? ` (${missing.join(", ")})` : ""}, so nothing changed.${answer.note ? " " + answer.note : ""}`);
-  return { ...validate(c, ctx, answer, seen, knownItems), costUsd };
+  return { ...validate(c, ctx, answer, seen, knownItems, knownQuestions), costUsd };
 }
 
 /** Check the model's answer against what the tools returned and the host's ids. Exported for tests. */
-export function validate(c: NotesConfig, ctx: NotesContext, a: MirrorAnswer, seen: Seen, knownItems: Record<string, { key: string; title: string }[]>): Omit<MirrorResult, "costUsd"> {
+export function validate(c: NotesConfig, ctx: NotesContext, a: MirrorAnswer, seen: Seen, knownItems: Record<string, { key: string; title: string }[]>, knownQuestions: Record<string, string[]> = {}): Omit<MirrorResult, "costUsd"> {
   const accounts = new Set(ctx.accounts.map((x) => x.id));
   const people = new Set(ctx.people.map((x) => x.id));
   const meetings = new Map(ctx.meetings.map((m) => [m.id, m]));
-  const pages: MirroredPage[] = [], items: ActionItem[] = [];
+  const pages: MirroredPage[] = [], items: ActionItem[] = [], questions: AskedQuestion[] = [];
   let rejected = 0;
 
   for (const p of a.pages.slice(0, c.maxPages)) {
@@ -138,7 +160,22 @@ export function validate(c: NotesConfig, ctx: NotesContext, a: MirrorAnswer, see
       if (items.some((x) => x.key === key)) continue;
       items.push({ pageId: pg.id, key, text, due: dateOr(it.due), priority: it.priority, ...(EFFORTS.includes(it.effort) && { effort: it.effort }) });
     }
+    const body = seen.bodies.get(pg.id) ?? "";
+    for (const q of (p.questions ?? []).slice(0, 2)) {
+      const text = q.question.trim().slice(0, 300);
+      if (!text) continue;
+      const key = questionKey(pg.id, text);
+      if (questions.some((x) => x.key === key) || (knownQuestions[pg.id] ?? []).includes(key)) continue;
+      const anchor = q.anchor?.trim().slice(0, 200);
+      questions.push({
+        pageId: pg.id, key, question: text, why: q.why.trim().slice(0, 200), ...(anchor && body.includes(anchor) && { anchor }), // only text really on the page
+        fields: cleanFields(q.fields.map((f) => ({ ...f, options: f.options ?? undefined }))),
+        plan: ([...ANSWER_MODELS, "task"] as string[]).includes(q.answer_model) ? q.answer_model : "haiku", planWhy: q.model_why.trim().slice(0, 120),
+        effect: q.effect === "reply" ? "reply" : "edit-note",
+      });
+    }
   }
   const listed = new Map([...seen.listed].map((id) => { const pg = seen.pages.get(id)!; return [id, { title: pg.title, kind: pg.kind! }]; }));
-  return { pages, items, listed, complete: a.listed && listing(seen, c).complete, rejected, note: a.note };
+  const bodies = Object.fromEntries(pages.map((p) => [p.pageId, seen.bodies.get(p.pageId) ?? ""]).filter(([, b]) => b));
+  return { pages, items, questions, listed, bodies, complete: a.listed && listing(seen, c).complete, rejected, note: a.note };
 }

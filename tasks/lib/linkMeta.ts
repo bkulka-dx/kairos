@@ -10,7 +10,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { connectorSession } from "benbot/server";
+import { connectorSession, trackQuery } from "benbot/server";
 import { FAVICON_SERVICES } from "benbot";
 import { z } from "zod";
 import { markStart } from "./jobClock";
@@ -137,6 +137,7 @@ async function connectorTitles(urls: string[]) {
       outputFormat: { type: "json_schema", schema: z.toJSONSchema(Answer, { target: "draft-7" }) as Record<string, unknown> },
     },
   });
+  trackQuery("link-titles", q, { model: "claude-haiku-5-5" });
   ready(q).finally(release);
   for await (const m of q) {
     if (m.type !== "result") continue;

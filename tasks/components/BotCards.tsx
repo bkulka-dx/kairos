@@ -7,6 +7,7 @@ import type { RendererProps, Renderers } from "benbot/react";
 import TaskList from "./TaskList";
 import { COLORS, LOE, LOE_SIZES, addDays, normTag, toLoe, uid, type Account, type Loe, type Project, type State, type Task } from "@/lib/model";
 import { mdToHtml } from "@/lib/markdown";
+import { DxProposalCard } from "./DxProposalCard";
 
 export type BotActions = {
   S: State; today: string; selected: string | null;
@@ -99,7 +100,7 @@ function TaskForm({ data, response, respond, a }: RendererProps<FormIn, FormOut>
     const tg = [...new Set(tags.split(/[,\s]+/).map(normTag).filter(Boolean))];
     const task: Task = {
       id: uid(), title: title.trim(), desc: desc.trim() ? mdToHtml(desc.trim()) : "", done: false, due: due || null, pri, ...(loe && { loe }),
-      projId: p?.id ?? null, initId: iId, accountId: acct?.id ?? null, tags: tg.length ? tg : undefined, created: Date.now(),
+      projId: p?.id ?? null, initId: iId, accountId: acct?.id ?? null, tags: tg.length ? tg : undefined, created: Date.now(), origin: "benbot",
     };
     a.upd((s) => ({ ...s, projects, accounts, tasks: [...s.tasks, task] }), "Add task");
     respond!({
@@ -164,4 +165,5 @@ export const taskRenderers = (a: BotActions): Renderers => ({
   tasks: (p) => <TaskCards {...p} a={a} />,
   people: (p) => <PeopleCards {...p} a={a} />,
   task_form: (p) => <TaskForm {...p} a={a} />,
+  dx_proposal: (p) => <DxProposalCard {...(p as RendererProps<{ proposal_id: string }, { status: "pending" | "applied" | "rejected" | "failed" | "stale"; error?: string }>)} />,
 });

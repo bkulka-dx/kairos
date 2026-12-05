@@ -4,12 +4,13 @@
 import { createContext, useContext, type MouseEvent, type ReactNode } from "react";
 import {
   Calendar, CalendarCheck, CalendarClock, CalendarOff, CalendarPlus, Circle, CircleCheck, CircleDashed, Copy, Flag, FolderClosed, Gauge,
-  Link2, ListPlus, PanelRightOpen, Trash2,
+  Link2, ListPlus, PanelRightOpen, Trash2, CornerDownRight, ArrowUpToLine,
 } from "lucide-react";
 import { copy, useContextMenu, type MenuItem } from "./interact";
 import { askItems, ctxItem, useAsk, type Ask } from "./ask";
-import { dialog } from "./Feedback";
-import { LOE, LOE_SIZES, addDays, type State, type Task } from "@/lib/model";
+import { dialog, toast } from "./Feedback";
+import { pickTask } from "./TaskPicker";
+import { LOE, LOE_SIZES, addDays, descendants, type State, type Task } from "@/lib/model";
 
 export type TaskActions = {
   S: State;
@@ -19,6 +20,8 @@ export type TaskActions = {
   /** Past meeting that never happened: delete it and keep the calendar sync from re-creating it. */
   cancelMeeting?: (id: string) => void;
   addSubtask: (parent: Task, text: string) => void;
+  /** Make `id` a subtask of `parentId` (into its project), or a top-level task with `null`. */
+  reparent: (id: string, parentId: string | null) => void;
   /** Tasks Claude is filing right now ("filing"), or just finished ("filed", for the reveal). */
   filing?: Record<string, "filing" | "filed">;
 };
@@ -26,16 +29,34 @@ const Ctx = createContext<TaskActions | null>(null);
 export const TaskActionsProvider = Ctx.Provider;
 
 export const taskLink = (id: string) => `${location.origin}${location.pathname}#${new URLSearchParams({ v: "all", t: id })}`;
+/** "Reassign as subtask to…": search for the new parent (not this task or its own subtasks). */
+async function reassign(t: Task, a: TaskActions) {
+  const skip = new Set([t.id, ...descendants(a.S.tasks, t.id)]);
+  // Same project first, then most recently created; open tasks only.
+  const tasks = a.S.tasks.filter((x) => !x.done && !skip.has(x.id))
+    .sort((x, y) => +(y.projId === t.projId) - +(x.projId === t.projId) || y.created - x.created);
+  const p = await pickTask(a.S, {
+    title: "Reassign as subtask to…", body: `“${t.title}”${a.S.tasks.some((x) => x.parentId === t.id) ? " and its subtasks move" : " moves"} under the task you pick, into its project.`,
+    tasks, note: (x) => (x.id === t.parentId ? "current parent" : undefined),
+  });
+  if (!p || p.id === t.parentId) return;
+  a.reparent(t.id, p.id);
+  toast(`Moved under “${p.title}”`, { tone: "ok", action: { label: "Open parent", run: () => a.open(p.id) } });
+}
+
 const flag = (p: number) => <Flag size={14} fill={p < 4 ? "currentColor" : "none"} style={{ color: `var(--p${p})` }} />;
 
-export function taskItems(t: Task, a: TaskActions, ask: Ask | null = null): MenuItem[] {
+/** `inspector`: the task's own "More options" menu, so no heading or Open. */
+export function taskItems(t: Task, a: TaskActions, ask: Ask | null = null, { inspector = false } = {}): MenuItem[] {
   const today = addDays(0), tomorrow = addDays(1), week = addDays(7);
   const kids = a.S.tasks.filter((x) => x.parentId === t.id).length;
   const due = (label: string, d: string | null, icon: ReactNode): MenuItem =>
     ({ label, icon, checked: t.due === d ? true : undefined, onSelect: () => a.patch(t.id, { due: d }) });
   return [
-    { heading: t.title.length > 48 ? t.title.slice(0, 47) + "…" : t.title },
-    { label: "Open", icon: <PanelRightOpen size={14} />, kbd: "↵", onSelect: () => a.open(t.id) },
+    ...(inspector ? [] : [
+      { heading: t.title.length > 48 ? t.title.slice(0, 47) + "…" : t.title },
+      { label: "Open", icon: <PanelRightOpen size={14} />, kbd: "↵", onSelect: () => a.open(t.id) },
+    ] satisfies MenuItem[]),
     t.done
       ? { label: "Mark incomplete", icon: <Circle size={14} />, onSelect: () => a.patch(t.id, { done: false }) }
       : { label: "Complete", icon: <CircleCheck size={14} />, onSelect: () => a.patch(t.id, { done: true }) },
@@ -79,6 +100,11 @@ export function taskItems(t: Task, a: TaskActions, ask: Ask | null = null): Menu
       label: "Add subtask…", icon: <ListPlus size={14} />,
       onSelect: async () => { const text = await dialog.prompt("New subtask", { body: t.title, placeholder: "Subtask — supports tomorrow, p1…", okLabel: "Add" }); if (text) a.addSubtask(t, text); },
     },
+    { label: "Reassign as subtask to…", icon: <CornerDownRight size={14} />, onSelect: () => void reassign(t, a) },
+    ...(t.parentId ? [{ label: "Move out to a top-level task", icon: <ArrowUpToLine size={14} />, onSelect: () => {
+      a.reparent(t.id, null);
+      toast("Now a top-level task", { tone: "ok" });
+    } } satisfies MenuItem] : []),
     "sep",
     { label: "Copy title", icon: <Copy size={14} />, onSelect: () => copy(t.title) },
     { label: "Copy link", icon: <Link2 size={14} />, onSelect: () => copy(taskLink(t.id)) },

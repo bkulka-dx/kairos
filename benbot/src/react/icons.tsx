@@ -11,6 +11,7 @@ const I = (paths: ReactNode) => function Icon({ size = 16, strokeWidth = 2, clas
 };
 
 export const IPlus = I(<path d="M12 5v14M5 12h14" />);
+export const ICode = I(<path d="m16 18 6-6-6-6M8 6l-6 6 6 6" />);
 export const IX = I(<path d="M18 6 6 18M6 6l12 12" />);
 export const IArrowUp = I(<path d="m5 12 7-7 7 7M12 19V5" />);
 export const ISquare = I(<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />);

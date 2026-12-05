@@ -2,31 +2,28 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   CalendarDays, ListTodo, ChevronRight, Plus, Pencil, Trash2, Target, Settings as SettingsIcon,
-  TriangleAlert, Building2, ChartColumn, Tag, Users, Copy, ArrowRight, ChevronsDownUp, ChevronsUpDown, HeartPulse, Ticket as TicketIcon, type LucideIcon,
-  Network, PanelLeftClose, PanelLeftOpen, ShieldCheck,
+  TriangleAlert, Building2, ChartColumn, Tag, Users, Copy, ArrowRight, ChevronsDownUp, ChevronsUpDown, Ticket as TicketIcon, type LucideIcon,
+  Network, PanelLeftClose, PanelLeftOpen, ShieldCheck, Files,
 } from "lucide-react";
 import { Dot, IconButton, Tile } from "./ui";
 import { isActive } from "@/lib/rules";
 import { copy, useContextMenu, type MenuItem } from "./interact";
 import { askItems, ctxItem, useAsk } from "./ask";
-import { HEALTH_ICON } from "./healthIcons";
 import { ICONS } from "./ProjectModal";
 import JobsIndicator from "./JobsIndicator";
 
 const ProjIcon = ({ icon, color }: { icon: keyof typeof ICONS; color: string }) => { const I = ICONS[icon]; return <I size={14} className="nav-icon" style={{ color }} />; };
-import { HEALTH, VIEW_COLORS, type Account, type Health, type State } from "@/lib/model";
+import { VIEW_COLORS, type State } from "@/lib/model";
 
 export type SidebarActions = {
   addProject: () => void; editProject: (id: string) => void;
   addInit: (projId: string) => void; renameInit: (projId: string, id: string) => void; deleteInit: (projId: string, id: string) => void;
-  addAccount: () => void;
-  updAccount?: (id: string, p: Partial<Account>) => void;
 };
 
 const NAV: [string, string, LucideIcon][] = [
   ["today", "Today", CalendarDays], ["all", "Tasks", ListTodo],
 ];
-const PAGES: [string, string, LucideIcon][] = [["tickets", "Tickets", TicketIcon], ["rules", "Rules", ShieldCheck], ["analytics", "Analytics", ChartColumn]];
+const PAGES: [string, string, LucideIcon][] = [["tickets", "Tickets", TicketIcon], ["docs", "Docs", Files], ["rules", "Rules", ShieldCheck], ["analytics", "Analytics", ChartColumn]];
 const DATA: [string, string, LucideIcon][] = [["accounts", "Accounts", Building2], ["people", "People", Users], ["org", "Org charts", Network], ["tags", "Tags", Tag]];
 const SECTIONS_KEY = "tasks-sidebar-collapsed";
 
@@ -96,6 +93,8 @@ export default function Sidebar({ S, view, go, count, status, open, a, collapsed
             onContextMenu={(e) => menu(e, [{ heading: name }, openItem(v)])}>
             <Tile color={VIEW_COLORS[v] ?? "#579dff"} size={22}><Icon size={13} strokeWidth={2.25} /></Tile><span className="nav-name">{name}</span>
             {v === "tickets" && <span className="count" data-tip="My open tickets">{S.tickets.filter((t) => t.mine && t.status === "open").length || ""}</span>}
+            {v === "docs" && <span className="count" data-tip="Questions waiting for you, plus synced docs with a conflict or error">{((S.questions ?? []).filter((q) => q.status === "open" || q.status === "pending").length
+              + (S.synced ?? []).filter((n) => !n.paused && (n.source.error || n.copies.some((c) => c.status === "conflict" || c.status === "error"))).length) || ""}</span>}
             {v === "rules" && <span className="count" data-tip="Active rules">{(S.rules ?? []).filter((r) => isActive(r)).length || ""}</span>}
           </button>
         ))}
@@ -114,7 +113,8 @@ export default function Sidebar({ S, view, go, count, status, open, a, collapsed
 
       <Section id="projects" title="Projects" shut={shutSec} flip={flipSec}
         tools={<IconButton label="New project" onClick={a.addProject}><Plus size={15} /></IconButton>}>
-      <div className="nav-list">
+      {/* Projects scroll inside whatever height is left, so the footer (Settings) stays in view. */}
+      <div className="nav-list nav-scroll">
         {S.projects.map((p) => {
           const expanded = !shut.has(p.id);
           return (
@@ -161,30 +161,6 @@ export default function Sidebar({ S, view, go, count, status, open, a, collapsed
           );
         })}
         {!S.projects.length && <button type="button" className="nav nav-empty" onClick={a.addProject}><Plus size={15} />Add a project</button>}
-      </div>
-      </Section>
-
-      <Section id="accounts" title="Accounts" shut={shutSec} flip={flipSec}
-        tools={<IconButton label="New account" onClick={a.addAccount}><Plus size={15} /></IconButton>}>
-      <div className="nav-list">
-        {S.accounts.map((x) => (
-          <button key={x.id} type="button" className={`nav ${view === "a:" + x.id ? "is-on" : ""}`} onClick={() => go("a:" + x.id)} data-tip={collapsed ? `${x.name} · ${HEALTH[x.health].label}` : `Health: ${HEALTH[x.health].label}`} aria-label={x.name}
-            onContextMenu={(e) => menu(e, [
-              { heading: x.name }, openItem("a:" + x.id), ...askItems(ask, ctxItem.account(x)),
-              ...(a.updAccount ? [{
-                label: "Health", icon: <HeartPulse size={14} />,
-                items: (Object.keys(HEALTH) as Health[]).map((h) => {
-                  const I = HEALTH_ICON[h];
-                  return { label: HEALTH[h].label, icon: <I size={14} style={{ color: HEALTH[h].color }} />, checked: x.health === h ? true : undefined, onSelect: () => a.updAccount!(x.id, { health: h }) };
-                }),
-              } satisfies MenuItem] : []),
-              "sep", copyItem("Copy name", x.name),
-            ])}>
-            <span className="health-dot" style={{ background: HEALTH[x.health].color }} /><span className="nav-name">{x.name}</span>
-            <span className="count">{count("a:" + x.id) || ""}</span>
-          </button>
-        ))}
-        {!S.accounts.length && <button type="button" className="nav nav-empty" onClick={a.addAccount}><Plus size={15} />Add an account</button>}
       </div>
       </Section>
 

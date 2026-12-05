@@ -1,6 +1,7 @@
 "use client";
-import { useState, type CSSProperties, type ReactNode } from "react";
-import { Flag, Flame, TrendingDown, TrendingUp } from "lucide-react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { ChartColumn, Flag, Flame, Sparkles, TrendingDown, TrendingUp } from "lucide-react";
+import AiUsageTab from "./AiUsage";
 import { analytics } from "@/lib/analytics";
 import { HEALTH_ICON } from "./healthIcons";
 import { HEALTH, money, type State } from "@/lib/model";
@@ -42,23 +43,40 @@ export function Columns({ data, color, noun, fmt = String }: { data: { date: str
   );
 }
 
-export function HBars({ rows, noun = "open" }: { rows: { key: string; label: ReactNode; count: number; color: string }[]; noun?: string }) {
+export function HBars({ rows, noun = "open", fmt = String }: { rows: { key: string; label: ReactNode; count: number; color: string }[]; noun?: string; fmt?: (n: number) => string }) {
   const max = Math.max(1, ...rows.map((r) => r.count));
   if (!rows.length) return <p className="muted small">Nothing yet.</p>;
   return (
     <div className="hbars">
       {rows.map((r) => (
-        <div className="hbar" key={r.key} data-tip={`${r.count} ${noun}`}>
+        <div className="hbar" key={r.key} data-tip={`${fmt(r.count)} ${noun}`}>
           <span className="hbar-label">{r.label}</span>
           <span className="hbar-track"><span className="hbar-fill" style={{ width: `${(r.count / max) * 100}%`, background: r.color }} /></span>
-          <span className="hbar-val">{r.count}</span>
+          <span className="hbar-val">{fmt(r.count)}</span>
         </div>
       ))}
     </div>
   );
 }
 
+/** The Analytics page: Overview (tasks and accounts) and AI usage (model calls, tokens, cost, what AI did to tasks). */
 export default function Analytics({ S, openAccount }: { S: State; openAccount: (id: string) => void }) {
+  const [tab, setTab] = useState<"overview" | "ai">("overview");
+  useEffect(() => { try { if (localStorage.getItem("tasks-analytics-tab") === "ai") setTab("ai"); } catch {} }, []);
+  const pick = (t: "overview" | "ai") => { setTab(t); try { localStorage.setItem("tasks-analytics-tab", t); } catch {} };
+  return (
+    <>
+      <div className="view-tabs" role="tablist" aria-label="Analytics">
+        {([["overview", "Overview", ChartColumn], ["ai", "AI usage", Sparkles]] as const).map(([k, l, Icon]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => pick(k)}><Icon size={14} />{l}</button>
+        ))}
+      </div>
+      {tab === "ai" ? <AiUsageTab /> : <Overview S={S} openAccount={openAccount} />}
+    </>
+  );
+}
+
+function Overview({ S, openAccount }: { S: State; openAccount: (id: string) => void }) {
   const a = analytics(S);
   const delta = a.completed_7d - a.completed_prev_7d;
   return (

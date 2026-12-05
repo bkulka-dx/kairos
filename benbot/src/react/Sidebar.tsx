@@ -1,13 +1,13 @@
 "use client";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { ContextItem, Message, Part, PermissionRequest } from "../protocol";
-import { builtinRenderers, FileCard, UnknownCard, type Renderers } from "../ui/cards";
+import { builtinRenderers, FileCard, UnknownCard, type RendererProps, type Renderers } from "../ui/cards";
 import { renderMarkdown } from "./markdown";
 import { Favicon, SmartLinkProvider, useSmartLinks, type SmartLinkContextValue } from "../ui/SmartLink";
 import { toolService, type LinkTitleSource } from "../links";
 import { filesToOutgoing, useBenbot, type Benbot, type OutgoingFile } from "./useBenbot";
 import {
-  BenbotIcon, IAlert, IArrowUp, IBook, IBrain, ICheck, IChevronDown, IChevronRight, IClip, ICopy, IFile, IGlobe, IHistory, ILink, IMax, IMin,
+  BenbotIcon, IAlert, IArrowUp, IBook, IBrain, ICheck, IChevronDown, IChevronRight, IClip, ICode, ICopy, IFile, IGlobe, IHistory, ILink, IMax, IMin,
   IPencil, IPlus, IRetry, ISearch, IShield, ISquare, ITool, ITrash, IX,
 } from "./icons";
 
@@ -65,7 +65,7 @@ export function BenbotPanel({ bot, title, onClose, context = [], renderers, tool
   const [wide, setWide] = useState(false);
   const [dropping, setDropping] = useState(false);
   const composerRef = useRef<ComposerHandle>(null);
-  const allRenderers = useMemo(() => ({ ...builtinRenderers, ...renderers }), [renderers]);
+  const allRenderers = useMemo(() => ({ ...builtinRenderers, code_mode: CodeModeCard, ...renderers }), [renderers]);
   const name = title ?? bot.info?.name ?? "benbot";
 
   useEffect(() => {
@@ -102,11 +102,17 @@ export function BenbotPanel({ bot, title, onClose, context = [], renderers, tool
           {bot.title && view === "chat" && <span className="bb-chat-title">{bot.title}</span>}
           {view === "history" && <span className="bb-chat-title">History</span>}
         </button>
-        <Btn label={view === "history" ? "Back to chat" : "History"} active={view === "history"} onClick={() => { setView(view === "history" ? "chat" : "history"); bot.refreshChats(); }}><IHistory /></Btn>
+        <Btn label={view === "history" ? "Back to chat" : bot.others.length ? `History · ${bot.others.length} other chat${bot.others.length > 1 ? "s" : ""} answering` : "History"} active={view === "history"}
+          onClick={() => { setView(view === "history" ? "chat" : "history"); bot.refreshChats(); }}>
+          <IHistory />
+          {(bot.others.length > 0 || bot.unread.length > 0) && <span className={`bb-badge ${bot.others.length ? "is-busy" : ""}`}>{bot.others.length || bot.unread.length}</span>}
+        </Btn>
         <Btn label="New chat" onClick={() => { bot.newChat(); setView("chat"); composerRef.current?.focus(); }}><IPlus /></Btn>
         <Btn label={wide ? "Narrower" : "Wider"} onClick={() => setWide(!wide)} className="bb-hide-narrow">{wide ? <IMin /> : <IMax />}</Btn>
         {onClose && <Btn label="Close" onClick={onClose}><IX /></Btn>}
       </header>
+
+      {view === "chat" && <OtherChats bot={bot} />}
 
       <SmartLinkProvider value={links}>
       {view === "history"
@@ -115,7 +121,9 @@ export function BenbotPanel({ bot, title, onClose, context = [], renderers, tool
           onSuggest={(s) => bot.send(s, { context })} context={context} />}
       </SmartLinkProvider>
 
-      {bot.permissions.map((p) => <Permission key={p.id} req={p} toolLabels={toolLabels} decide={bot.decide} />)}
+      {bot.permissions.map((p) => p.code
+        ? <ApprovalCard key={p.id} req={p} decide={bot.decide} />
+        : <Permission key={p.id} req={p} toolLabels={toolLabels} decide={bot.decide} />)}
       <Composer ref={composerRef} bot={bot} context={context} placeholder={placeholder ?? `Ask ${name}…`} onCommand={(c) => {
         if (c === "new" || c === "clear") { bot.newChat(); setView("chat"); return true; }
         if (c === "history") { setView("history"); bot.refreshChats(); return true; }
@@ -128,6 +136,27 @@ export function BenbotPanel({ bot, title, onClose, context = [], renderers, tool
 
 function Btn({ label, onClick, children, active, className = "", disabled }: { label: string; onClick: () => void; children: ReactNode; active?: boolean; className?: string; disabled?: boolean }) {
   return <button type="button" className={`bb-icon-btn ${active ? "is-active" : ""} ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
+}
+
+/** Chips for the other chats answering (or just answered) while this one is shown: one click switches, nothing stops. */
+function OtherChats({ bot }: { bot: Benbot }) {
+  const done = bot.chats.filter((c) => c.unread && !c.running && c.id !== bot.chatId);
+  if (!bot.others.length && !done.length) return null;
+  return (
+    <div className="bb-others" role="list" aria-label="Other chats">
+      {bot.others.map((c) => (
+        <button key={c.id} type="button" role="listitem" className={`bb-other ${c.waiting ? "is-waiting" : ""}`} onClick={() => bot.openChat(c.id)}
+          title={c.waiting ? `${c.title} — needs your approval` : `${c.title} — answering`}>
+          {c.waiting ? <IAlert size={12} /> : <span className="bb-spin" />}<span>{c.title}</span>
+        </button>
+      ))}
+      {done.map((c) => (
+        <button key={c.id} type="button" role="listitem" className="bb-other is-done" onClick={() => bot.openChat(c.id)} title={`${c.title} — new reply`}>
+          <span className="bb-unread" /><span>{c.title}</span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 // ---------------- thread ----------------
@@ -151,7 +180,15 @@ function Thread({ bot, name, renderers, toolLabels, suggestions, greeting, onSug
   const toBottom = () => { stick.current = true; scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); };
 
   const respondFor = (m: Message, p: Part) => (p.type === "ui" && p.interactive && p.response === undefined && m.id === lastAssistant && !bot.busy)
-    ? (value: unknown, summary: string) => bot.send(summary, { respond: { partId: p.id, value }, context }) : undefined;
+    ? (value: unknown, summary: string) => {
+      // The "turn on code-change mode" card: the user's click is what turns it on (the model can only ask).
+      if (p.kind === "code_mode") {
+        const on = !!(value as { enable?: boolean })?.enable;
+        if (on) bot.setCodeMode(true);
+        return bot.send(summary, { respond: { partId: p.id, value }, context, codeMode: on });
+      }
+      return bot.send(summary, { respond: { partId: p.id, value }, context });
+    } : undefined;
 
   const retry = () => {
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
@@ -437,6 +474,53 @@ function Permission({ req, toolLabels, decide }: { req: PermissionRequest; toolL
   );
 }
 
+// ---------------- code-change mode ----------------
+
+/**
+ * ask_approval: an Edit/Write in code-change mode, as the diff the server computed from the real tool input.
+ * Apply / Reject only (no "always allow": every change is reviewed).
+ */
+function ApprovalCard({ req, decide }: { req: PermissionRequest; decide: Benbot["decide"] }) {
+  const c = req.code!;
+  const lines = c.diff.split("\n");
+  return (
+    <div className="bb-perm bb-approval" role="alertdialog" aria-label="Approve code change">
+      <div className="bb-perm-head"><ICode size={16} /><span>{c.created ? "Create" : "Change"} <b>{c.file}</b>?</span>
+        <span className="bb-grow" /><span className="bb-diffstat"><b className="add">+{c.added}</b> <b className="del">−{c.removed}</b></span></div>
+      <pre className="bb-diff" aria-label="Diff">{lines.slice(2).map((l, i) => (
+        <span key={i} className={l.startsWith("@@") ? "hunk" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : ""}>{l || " "}{"\n"}</span>
+      ))}</pre>
+      <div className="bb-actions">
+        <button type="button" className="bb-btn" onClick={() => decide(req.id, "deny")}>Reject</button>
+        <span className="bb-grow" />
+        <button type="button" className="bb-btn primary" autoFocus onClick={() => decide(req.id, "allow")}>Apply</button>
+      </div>
+    </div>
+  );
+}
+
+/** ask_code_mode: the model asks to turn on code-change mode for the user's request; only the user's click does. */
+function CodeModeCard({ data, response, respond }: RendererProps<{ summary?: string }, { enable: boolean }>) {
+  const locked = !!response || !respond;
+  return (
+    <div className={`bb-card bb-codemode ${locked ? "is-locked" : ""}`}>
+      <div className="bb-card-title"><ICode size={15} /><span>Turn on code-change mode?</span></div>
+      <div className="bb-codemode-body">
+        {data.summary && <p><b>To do:</b> {data.summary}</p>}
+        <p className="bb-meta">benbot will read and edit this app&apos;s code. You approve each change as a diff, the app is checked and reloaded after,
+          and Slack, email, notes and task tools are off while it&apos;s on.</p>
+        {response ? <p className="bb-meta">{response.enable ? "Turned on." : "Left off."}</p> : (
+          <div className="bb-actions">
+            <button type="button" className="bb-btn" disabled={locked} onClick={() => respond?.({ enable: false }, "Not now")}>Not now</button>
+            <span className="bb-grow" />
+            <button type="button" className="bb-btn primary" disabled={locked} onClick={() => respond?.({ enable: true }, "Turn on code-change mode")}>Turn on code-change mode</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---------------- composer ----------------
 
 type ComposerHandle = { focus: () => void; addFiles: (f: FileList | File[]) => void };
@@ -485,11 +569,10 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
 
   const submit = () => {
     const t = text.trim();
-    if (bot.busy) return;
     const c = /^\/(\w+)$/.exec(t)?.[1];
-    if (c && onCommand(c)) { setText(""); return; }
+    if (!bot.busy && c && onCommand(c)) { setText(""); return; }
     if (!t && !files.length) return;
-    bot.send(t, { attachments: files, context: ctx });
+    (bot.busy ? bot.steer : bot.send)(t, { attachments: files, context: ctx });
     setText(""); setFiles([]); bot.clearStaged();
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -517,7 +600,11 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
           </button>
         ))}</div>
       )}
-      <form className={`bb-composer ${bot.busy ? "is-busy" : ""}`} onSubmit={(e) => { e.preventDefault(); submit(); }} onClick={(e) => { if (e.target === e.currentTarget) ta.current?.focus(); }}>
+      {bot.codeMode && (
+        <div className="bb-code-banner" role="status"><ICode size={13} /><span><b>Code-change mode</b> · benbot can edit this app&apos;s code (you approve each diff). Slack, email, notes and task tools are off.</span>
+          <button type="button" className="bb-icon-btn sm" aria-label="Turn off code-change mode" onClick={() => bot.setCodeMode(false)}><IX size={12} /></button></div>
+      )}
+      <form className={`bb-composer ${bot.busy ? "is-busy" : ""} ${bot.codeMode ? "is-code" : ""}`} onSubmit={(e) => { e.preventDefault(); submit(); }} onClick={(e) => { if (e.target === e.currentTarget) ta.current?.focus(); }}>
         {!!ctx.length && (
           <div className="bb-ctx-chips">{ctx.map((c) => (
             <span key={c.id} className={`bb-ctx-chip ${c.pinned ? "is-pinned" : ""}`} title={`${c.label}\n\n${c.pinned ? "You attached this." : "What you're looking at."} Sent with your message.`}>
@@ -538,6 +625,18 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={onPaste} />
         <div className="bb-composer-bar">
           <Btn label="Attach files" onClick={() => fileIn.current?.click()}><IClip /></Btn>
+          {bot.info?.code && (
+            <Btn label={bot.codeMode ? "Code-change mode is on (click to turn off)" : "Code-change mode: let benbot edit this app's code"}
+              active={bot.codeMode} className={bot.codeMode ? "bb-code-on" : ""} onClick={() => bot.setCodeMode(!bot.codeMode)}><ICode /></Btn>
+          )}
+          <label className="bb-model">
+            <span className="sr-only">Permissions</span>
+            <select value={bot.permMode} onChange={(e) => bot.setPermMode(e.target.value as "bypass" | "ask")} aria-label="Permissions" title="Bypass runs tools without asking. Ask shows an approval card for risky ones.">
+              <option value="bypass">Bypass</option>
+              <option value="ask">Ask first</option>
+            </select>
+            <IChevronDown size={12} />
+          </label>
           <input ref={fileIn} type="file" multiple hidden accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml"
             onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
           {bot.info && bot.info.models.length > 1 && (
@@ -550,8 +649,10 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
             </label>
           )}
           <span className="bb-grow" />
-          {bot.busy
-            ? <button type="button" className="bb-send is-stop" onClick={bot.stop} title="Stop (Esc)" aria-label="Stop"><ISquare size={12} /></button>
+          {bot.busy && (text.trim() || files.length)
+            ? <button className="bb-send" title="Steer: stop and send (Enter)" aria-label="Steer"><IArrowUp size={16} strokeWidth={2.5} /></button>
+            : bot.busy
+            ? <button type="button" className="bb-send is-stop" onClick={() => bot.stop()} title="Stop (Esc)" aria-label="Stop"><ISquare size={12} /></button>
             : <button className="bb-send" disabled={!text.trim() && !files.length} title="Send (Enter)" aria-label="Send"><IArrowUp size={16} strokeWidth={2.5} /></button>}
         </div>
       </form>
@@ -589,8 +690,11 @@ function History({ bot, onOpen }: { bot: Benbot; onOpen: (id: string) => void })
               </form>
             ) : (
               <button type="button" className="bb-hist-item" onClick={() => onOpen(c.id)}>
-                <span className="bb-hist-title">{c.title}</span>
-                <span className="bb-meta">{ago(c.updated)} · {Math.ceil(c.count / 2)} message{c.count > 2 ? "s" : ""}</span>
+                <span className="bb-hist-title">
+                  {c.running ? <span className="bb-spin" aria-label="Answering" /> : c.unread && <span className="bb-unread" aria-label="New reply" />}
+                  <span className="bb-hist-text">{c.title}</span>
+                </span>
+                <span className="bb-meta">{c.waiting ? <b className="bb-hist-wait">Needs your approval</b> : c.running ? "Answering…" : `${ago(c.updated)} · ${Math.ceil(c.count / 2)} message${c.count > 2 ? "s" : ""}`}</span>
               </button>
             )}
             <span className="bb-hist-actions">

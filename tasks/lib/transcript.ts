@@ -10,6 +10,7 @@ import { z } from "zod";
 import { explain, structured } from "benbot/server";
 import { esc } from "./gcal";
 import { mdToHtml } from "./markdown";
+import { sameAction } from "./actionMatch";
 import { LOE_SIZES, addDays, normTag, uid, type State, type Suggestion } from "./model";
 import { load, mutate } from "./serverStore";
 import { markStart } from "./jobClock";
@@ -41,15 +42,7 @@ export const transcriptStatus = () => ({ running: g.__transcriptRunning ?? 0, la
 /** In memory only: after a server restart a meeting shows no transcript status (its notes and ghost tasks are unaffected). */
 export const transcriptFor = (taskId: string) => records().get(taskId);
 
-const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2));
-/** Two action-item titles name the same thing: most of their words overlap. */
-export function sameAction(a: string, b: string) {
-  const A = words(a), B = words(b);
-  if (!A.size || !B.size) return false;
-  let n = 0;
-  for (const w of A) if (B.has(w)) n++;
-  return n / Math.min(A.size, B.size) >= 0.6;
-}
+export { sameAction } from "./actionMatch";
 
 /** Ask Sonnet for the user's action items in a transcript of meeting `taskId`, and add them as ghost tasks. Never throws. */
 export async function analyzeTranscript(taskId: string, text: string, file = ""): Promise<TranscriptResult> {

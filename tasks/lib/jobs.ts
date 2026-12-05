@@ -3,6 +3,7 @@
 import { dailyStatus } from "./daily";
 import { gmailStatus } from "./gmail";
 import { notesStatus } from "./notes";
+import { docsStatus } from "./docSync";
 import { syncStatus } from "./gcal";
 import { importStatus } from "./tickets";
 import { startedAt } from "./jobClock";
@@ -84,6 +85,18 @@ export async function jobs(): Promise<Job[]> {
     ...(n.lastErrorAt && (!n.last || n.lastErrorAt > n.last.at) ? { lastAt: n.lastErrorAt, lastOk: false, lastSummary: n.lastError }
       : n.last ? { lastAt: n.last.at, lastOk: true, lastSummary: `${n.last.pages} pages · ${n.last.read} read · ${n.last.suggested} suggested` } : {}),
   });
+
+  const ds = await docsStatus();
+  if (ds.notes) {
+    const lasts = Object.values(ds.last).filter(Boolean) as { at: string; error?: string; result?: { wrote: number; created: number; conflicts: number; errors: number } }[];
+    const latest = lasts.sort((a, b) => b.at.localeCompare(a.at))[0];
+    out.push({
+      id: "docs", name: "Synced docs", running: !!ds.running, startedAt: startedAt("docs"),
+      nextAt: ds.enabled ? dailyNext : undefined, schedule: ds.enabled ? withDaily : "Off",
+      ...(latest && { lastAt: latest.at, lastOk: !latest.error && !latest.result?.errors,
+        lastSummary: latest.error ?? `${(latest.result?.wrote ?? 0) + (latest.result?.created ?? 0)} copies updated · ${latest.result?.conflicts ?? 0} conflicts · ${latest.result?.errors ?? 0} errors` }),
+    });
+  }
 
   const tr = transcriptStatus();
   if (tr.running || tr.last) {

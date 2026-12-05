@@ -1,7 +1,7 @@
 // Claude mode (server only): Claude Haiku files new tasks and writes the Today summary.
 // Runs through this machine's Claude Code login (via benbot). Set ANTHROPIC_API_KEY to use the API directly instead.
 import Anthropic from "@anthropic-ai/sdk";
-import { explain, structured } from "benbot/server";
+import { explain, recordUsage, structured } from "benbot/server";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { mdToHtml } from "./markdown";
@@ -15,15 +15,28 @@ const api = () => (client ??= new Anthropic());
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const weekday = (d: string) => new Date(d + "T00:00").toLocaleDateString("en-US", { weekday: "long" });
 
-async function ask<T extends z.ZodType>(system: string, user: string, schema: T, maxTokens = 2000): Promise<z.infer<T>> {
+async function ask<T extends z.ZodType>(feature: string, system: string, user: string, schema: T, maxTokens = 2000): Promise<z.infer<T>> {
   // A warm Claude Code process is kept per prompt, so repeat calls skip the ~3s startup.
-  if (!process.env.ANTHROPIC_API_KEY) return structured({ system, prompt: user, schema, model: MODEL, effort: "low", warm: true });
-  const res = await api().messages.parse({
-    model: MODEL,
-    max_tokens: maxTokens,
-    output_config: { effort: "low", format: zodOutputFormat(schema) },
-    system,
-    messages: [{ role: "user", content: user }],
+  if (!process.env.ANTHROPIC_API_KEY) return structured({ system, prompt: user, schema, model: MODEL, effort: "low", warm: true, feature });
+  const started = Date.now();
+  let res;
+  try {
+    res = await api().messages.parse({
+      model: MODEL,
+      max_tokens: maxTokens,
+      output_config: { effort: "low", format: zodOutputFormat(schema) },
+      system,
+      messages: [{ role: "user", content: user }],
+    });
+  } catch (e) {
+    recordUsage({ ts: started, feature, model: MODEL, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, duration_ms: Date.now() - started, ok: false, error: aiError(e) });
+    throw e;
+  }
+  recordUsage({
+    ts: started, feature, model: res.model ?? MODEL, duration_ms: Date.now() - started, ok: res.stop_reason !== "refusal" && res.stop_reason !== "max_tokens" && !!res.parsed_output,
+    input_tokens: res.usage.input_tokens, output_tokens: res.usage.output_tokens,
+    cache_read_tokens: res.usage.cache_read_input_tokens ?? 0, cache_write_tokens: res.usage.cache_creation_input_tokens ?? 0,
+    ...(res.stop_reason === "refusal" || res.stop_reason === "max_tokens" ? { error: res.stop_reason } : {}),
   });
   if (res.stop_reason === "refusal") throw new Error("Claude declined this request");
   if (res.stop_reason === "max_tokens") throw new Error("Claude's answer was cut off");
@@ -108,7 +121,7 @@ export async function triage(S: State, text: string, today: string, hint: Triage
     existing_tags: tagCounts,
     recent_tasks: recent,
   };
-  const out = await ask(TRIAGE_SYSTEM, `<context>\n${JSON.stringify(context)}\n</context>\n\n<new_task>\n${text}\n</new_task>`, Triage);
+  const out = await ask("claude-triage", TRIAGE_SYSTEM, `<context>\n${JSON.stringify(context)}\n</context>\n\n<new_task>\n${text}\n</new_task>`, Triage);
 
   // Never trust ids blindly: keep only ones that exist.
   const proj = S.projects.find((p) => p.id === out.project_id);
@@ -170,7 +183,7 @@ export async function summarize(S: State, today: string): Promise<SummaryResult>
       .filter((a) => a.health === "at_risk" || a.health === "watch" || (a.renewal && daysUntil(a.renewal) >= 0 && daysUntil(a.renewal) <= 45))
       .map((a) => ({ name: a.name, health: HEALTH[a.health].label, renewal_in_days: a.renewal ? daysUntil(a.renewal) : null, open_tasks: open.filter((t) => t.accountId === a.id).length })),
   };
-  const out = await ask(SUMMARY_SYSTEM, JSON.stringify(context), Summary);
+  const out = await ask("today-summary", SUMMARY_SYSTEM, JSON.stringify(context), Summary);
   const ids = new Set(open.map((t) => t.id));
   return {
     headline: out.headline.trim(),

@@ -32,8 +32,9 @@ import { promises as fs } from "fs";
 import path from "path";
 import { query, type CanUseTool, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { heldPrompt, waitForServers } from "./agentWait";
-import { explain } from "benbot/server";
-import { mdToHtml } from "./markdown";
+import { explain, trackQuery } from "benbot/server";
+import { aiRun } from "./aiUsageStore";
+import { esc, mdToHtml } from "./markdown";
 import { addDays, normTag, uid, ymd, type State, type Task } from "./model";
 import { removeTask } from "./ops";
 import { internalDomains, upsertContacts, type Guest } from "./contacts";
@@ -157,6 +158,7 @@ When done, reply with one line: the number of pages fetched, or the error if the
       hooks: { PostToolUse: [{ matcher: TOOL, hooks: [capture] }] },
     },
   });
+  trackQuery("gcal-sync", q, { model: c.model });
   waitForServers(q, [/google.?calendar/i]).catch(explain)
     .then((err) => { if (err) { connectErr = err; q.close(); } }).finally(held.release);
 
@@ -197,7 +199,7 @@ export function isMeeting(e: GEvent, includeSolo: boolean) {
 }
 
 // ---------- event → task fields ----------
-export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/([\\`*_[\]])/g, "\\$1");
+export { esc }; // lives in lib/markdown.ts (pure); re-exported for existing callers
 const safeUrl = (u?: string) => (u && /^https?:\/\/[^\s<>"]+$/i.test(u) ? u.replace(/\(/g, "%28").replace(/\)/g, "%29") : undefined);
 const link = (text: string, u?: string) => (safeUrl(u) ? `[${text}](${safeUrl(u)})` : "");
 const nameOf = (a: { email?: string; displayName?: string }) => a.displayName || (a.email ?? "").split("@")[0] || "someone";
@@ -342,7 +344,7 @@ export function applySync(S: State, events: GEvent[], w: { from: string; to: str
 /** Sync now. Throws (and records the error) on failure; nothing is written unless the calendar was read completely. */
 export async function runSync(opts: { dryRun?: boolean } = {}): Promise<SyncResult> {
   if (g.__gcalRunning) return g.__gcalRunning;
-  const run = (async () => {
+  const run = aiRun("gcal-sync", "gcal", async () => {
     const w = windowFor(cfg().days);
     try {
       const { events, costUsd } = await readCalendar(w);
@@ -368,7 +370,7 @@ export async function runSync(opts: { dryRun?: boolean } = {}): Promise<SyncResu
     } finally {
       g.__gcalRunning = undefined;
     }
-  })();
+  });
   g.__gcalRunning = run;
   markStart("gcal");
   return run;

@@ -54,14 +54,29 @@ export type Message = {
   meta?: TurnMeta;
 };
 
-export type ChatSummary = { id: string; title: string; created: number; updated: number; model?: string; count: number };
-export type Chat = Omit<ChatSummary, "count"> & {
+export type ChatSummary = {
+  id: string; title: string; created: number; updated: number; model?: string; count: number;
+  /** In GET /chats: a turn is running right now (several chats can answer at once), and whether it's waiting on an approval. */
+  running?: boolean; waiting?: boolean;
+};
+export type Chat = Omit<ChatSummary, "count" | "running" | "waiting"> & {
   sessionId?: string; alwaysAllow?: string[]; messages: Message[];
   /** Context already sent in this session (item id → fingerprint), so unchanged items aren't re-sent. Reset on compaction. */
   ctxSent?: Record<string, string>;
+  /**
+   * Code-change mode runs in its own Claude Code session, so nothing read from Slack, email or notes earlier in the chat is
+   * in its context.
+   */
+  codeSessionId?: string;
+  /** The working directory that code session ran in (its stage); a session only resumes in the same one. */
+  codeCwd?: string;
 };
 
-export type PermissionRequest = { id: string; toolUseId?: string; tool: string; title?: string; description?: string; input: unknown };
+export type PermissionRequest = {
+  id: string; toolUseId?: string; tool: string; title?: string; description?: string; input: unknown;
+  /** Code-change mode: an Edit/Write to approve, shown as a diff (the ask_approval card, with Apply / Reject only). */
+  code?: { file: string; diff: string; added: number; removed: number; created: boolean };
+};
 
 /** Newline-delimited JSON events streamed from POST /chat. */
 export type StreamEvent =
@@ -73,11 +88,19 @@ export type StreamEvent =
   | { t: "permission_done"; id: string }
   | { t: "status"; text: string }
   | { t: "done"; meta: TurnMeta }
+  /** The app will reload once this turn ends: "client" reloads the page, "restart" waits for the server to come back first. */
+  | { t: "reload"; mode: "client" | "restart" }
   | { t: "error"; text: string };
 
 export type ModelOption = { id: string; label: string; hint?: string };
 
-export type BenbotInfo = { name: string; models: ModelOption[]; defaultModel: string; components: string[] };
+export type BenbotInfo = {
+  name: string; models: ModelOption[]; defaultModel: string; components: string[];
+  /** Code-change mode is available (the app configured it). */
+  code?: boolean;
+  /** Changes every time the server process starts (the client waits for a new one after a restart). */
+  boot?: string;
+};
 
 /** What the client sends to start a turn. */
 export type TurnRequest = {
@@ -90,4 +113,13 @@ export type TurnRequest = {
   respond?: { partId: string; value: unknown };
   /** Context augmentation strength. Default "medium". */
   augment?: AugmentLevel;
+  /**
+   * Code-change mode for this turn: set only by the sidebar's toggle or the user's click on the "turn on code-change mode"
+   * card, never by the model. The turn gets file and code tools and none of the app's other tools.
+   */
+  codeMode?: boolean;
+  /** Run this turn with an app-defined skill (BenbotConfig.skills resolves the name to its instructions). Set by app UI, e.g. a menu action. */
+  skill?: string;
+  /** "bypass" (default) runs tools without asking; "ask" shows an approval card for risky ones. Code-change diffs always ask. */
+  permissions?: "bypass" | "ask";
 };

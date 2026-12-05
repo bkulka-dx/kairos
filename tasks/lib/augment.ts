@@ -24,6 +24,7 @@ export const TECHNIQUES: Technique[] = [
   { id: "persist", label: "Resolved context saved on the message (history shows what was sent)", min: "low", where: "server", cost: "0" },
   { id: "selection", label: "Selected text / comment attached as quoted context", min: "low", where: "client", cost: "≤250 tok (low) … 2k (high)" },
   { id: "clicked", label: "Right-clicked item: one-line ref (low) → summary (medium) → full record (high)", min: "low", where: "server", cost: "20 → 150 → 1–3k tok" },
+  { id: "claude-context", label: "Claude context on open and attached items: notes Claude saved, plus recent changes and why (from medium up)", min: "low", where: "server", cost: "≤150 tok (low) … 3k (extra high)" },
   // Medium (default): short summaries of what's on screen.
   { id: "page", label: "Visible tasks on the page (15 / 30 / 50 by level)", min: "medium", where: "server", cost: "300–1.5k tok" },
   { id: "time", label: "Local time, timezone and active filters", min: "medium", where: "client", cost: "~40 tok" },

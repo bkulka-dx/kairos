@@ -35,6 +35,8 @@ export type DxStatus = {
   platform: string; keychain: boolean; cli: { ok: boolean; version?: string; error?: string };
   staffUrlTemplate: string; cacheHours: number; inDigest: boolean; thresholds: DxThresholds;
   accounts: Record<string, DxAccountStatus>;
+  /** Staff token (lib/dx/staff.ts); added by /api/dx. */
+  staff?: { connected: boolean; who: { id: string; name: string } | null; connectedAt: number | null; target: string | null; targetError: string | null; writes: boolean };
 };
 
 export const DEFAULT_STAFF_URL = "https://app.getdx.com/staff/accounts/{id}";

@@ -6,8 +6,12 @@ export async function register() {
   // sync (/daily-sync).
   if (process.env.NEXT_RUNTIME === "nodejs") {
     (await import("./lib/serverLog")).installServerLog();
+    const usage = await import("./lib/aiUsageStore"); // AI usage log: every model call reports here; keep 90 days
+    usage.registerUsageSink();
+    void usage.pruneUsage();
     (await import("./lib/slack")).startSlack();
     (await import("./lib/dx")).startDx();
+    (await import("./lib/accountOverview")).startOverviews(); // account overviews: refresh a few minutes after an account's sources change
     (await import("./lib/daily")).startDaily(); // 06:00 /daily-sync: CE requests + people, then Google Calendar (DAILY_SYNC=off to disable)
   }
 }

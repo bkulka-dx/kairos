@@ -41,22 +41,36 @@ export function explain(e: unknown): string {
 
 export type Agent<T> = {
   app: string; // client app id, e.g. "notes-mirror/0.1"
+  feature?: string; // name in the host app's usage log (default: the app id without its version)
   model: string; system: string; prompt: string; maxTurns: number;
   schema: z.ZodType<T>;
   /** Connectors that must connect before the prompt is sent (regexes against server names). */
   need: RegExp[];
   /** Decide each tool call: "" allows it, anything else is the reason it's refused. */
   check: (tool: string, input: Record<string, unknown>) => string;
+  /**
+   * Replace a call's input before it runs (after `check` allowed it), or refuse it: the host builds exact payloads so the model
+   * never retypes content. Must give the same answer when asked twice for one call (the hook and canUseTool both ask).
+   */
+  rewrite?: (tool: string, input: Record<string, unknown>, toolUseId?: string) => { input: Record<string, unknown> } | { deny: string };
   /** Sees every successful tool result (to capture what the tools really returned). */
-  onResult?: (tool: string, input: unknown, output: unknown) => void;
+  onResult?: (tool: string, input: unknown, output: unknown, toolUseId?: string) => void;
   /** What to say when a needed connector didn't connect. */
   connectHint: string;
 };
 
+/**
+ * Usage tracking hook: the host app passes a function that watches each query (e.g. benbot's trackQuery) so model calls
+ * land in its usage log. Kept on globalThis because bundlers may load this module more than once.
+ */
+export type QueryTracker = (feature: string, q: Query, o: { model: string }) => unknown;
+const G = globalThis as unknown as { __notesQueryTracker?: QueryTracker };
+export function setQueryTracker(t: QueryTracker) { G.__notesQueryTracker = t; }
+
 /** Run one structured-output session with claude.ai connectors only. Throws with a readable message. */
 export async function runAgent<T>(a: Agent<T>): Promise<{ answer: T; costUsd?: number; turns?: number }> {
   const capture: HookCallback = async (h) => {
-    if (h.hook_event_name === "PostToolUse") a.onResult?.(h.tool_name, h.tool_input, h.tool_response);
+    if (h.hook_event_name === "PostToolUse") a.onResult?.(h.tool_name, h.tool_input, h.tool_response, h.tool_use_id);
     return {};
   };
   // Checked twice: in a PreToolUse hook (runs even when the user's own settings would auto-allow a call) and in canUseTool.
@@ -64,12 +78,21 @@ export async function runAgent<T>(a: Agent<T>): Promise<{ answer: T; costUsd?: n
   const always = (name: string) => name === "ToolSearch" || name === "StructuredOutput";
   const guard: HookCallback = async (h) => {
     if (h.hook_event_name !== "PreToolUse") return {};
-    const why = always(h.tool_name) ? "" : a.check(h.tool_name, (h.tool_input ?? {}) as Record<string, unknown>);
-    return why ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } } : {};
+    const input = (h.tool_input ?? {}) as Record<string, unknown>;
+    const deny = (why: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } });
+    if (always(h.tool_name)) return {};
+    const why = a.check(h.tool_name, input);
+    if (why) return deny(why);
+    if (!a.rewrite) return {};
+    const r = a.rewrite(h.tool_name, input, h.tool_use_id);
+    return "deny" in r ? deny(r.deny) : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: r.input } };
   };
   const canUseTool: CanUseTool = async (name, input) => {
-    const why = always(name) ? "" : a.check(name, input);
-    return why ? { behavior: "deny", message: why } : { behavior: "allow", updatedInput: input };
+    if (always(name)) return { behavior: "allow", updatedInput: input };
+    const why = a.check(name, input);
+    if (why) return { behavior: "deny", message: why };
+    const r = a.rewrite?.(name, input);
+    return r && "deny" in r ? { behavior: "deny", message: r.deny } : { behavior: "allow", updatedInput: r?.input ?? input };
   };
 
   const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: a.app };
@@ -87,6 +110,7 @@ export async function runAgent<T>(a: Agent<T>): Promise<{ answer: T; costUsd?: n
       outputFormat: { type: "json_schema", schema: z.toJSONSchema(a.schema, { target: "draft-7" }) as Record<string, unknown> },
     },
   });
+  G.__notesQueryTracker?.(a.feature ?? a.app.split("/")[0], q, { model: a.model });
   waitForServers(q, a.need).catch(explain).then((err) => { if (err) { connectErr = err; q.close(); } }).finally(held.release);
 
   try {

@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState, type CSSProperties } from "react";
-import { ArrowUp, Building2, Calendar, Check, ChevronDown, Gauge, Mail, MessageSquareText, NotebookPen, Sparkles, X } from "lucide-react";
+import { Activity, ArrowUp, Building2, Calendar, Check, ChevronDown, Gauge, Mail, MessageSquareText, NotebookPen, Sparkles, X } from "lucide-react";
 import { acceptSuggestion, declineSuggestion } from "@/lib/ops";
 import { BenbotIcon, SmartLinkChip } from "benbot/react";
 import RichEditor from "./RichEditor";
@@ -98,12 +98,12 @@ export default function GhostTasks({ S, today, upd, open, undoable }: Props) {
                 <span className="meta ghost-tag">Suggested</span>
                 {g.loe && <span className={`meta loe loe-${g.loe}`} data-tip={`Estimated effort ${LOE[g.loe].label} · ${LOE[g.loe].range}`}>{LOE[g.loe].label}</span>}
                 {g.due && <span className={`meta ${tone}`}><Calendar size={12} />{dateLabel(g.due)}</span>}
-                {g.from && <span className="meta" data-tip={g.subject}>{g.source === "notes" ? <NotebookPen size={12} /> : <Mail size={12} />}{g.from}</span>}
+                {g.from && <span className="meta" data-tip={g.subject}>{g.source === "notes" ? <NotebookPen size={12} /> : g.source === "dx" ? <Activity size={12} /> : <Mail size={12} />}{g.from}</span>}
                 {acct && <span className="meta tag" style={{ "--dc": acct.color } as CSSProperties}><Building2 size={11} />{acct.name}</span>}
-                {g.url && <SmartLinkChip href={g.url}>{g.source === "notes" ? "Open note" : "Open email"}</SmartLinkChip>}
+                {g.url && <SmartLinkChip href={g.url}>{g.source === "notes" ? "Open note" : g.source === "dx" ? "Staff Tools" : "Open email"}</SmartLinkChip>}
               </div>
               {room(g)}
-              {/* desc is built server-side from escaped text (lib/gmail.ts, lib/notes.ts), never raw email or page HTML */}
+              {/* desc is built server-side from escaped text (lib/gmail.ts, lib/notes.ts, lib/dx.ts), never raw email or page HTML */}
               {isOpen && <div className="ghost-desc" onClick={(e) => e.stopPropagation()}><RichEditor value={g.desc} variant="view" /></div>}
               {asking === g.id && (
                 <form className="ghost-ask" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}

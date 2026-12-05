@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Building2, Calendar, CalendarClock, ChevronDown, ChevronsDownUp, ChevronsUpDown, CornerDownRight, ListTree, MessageSquare, Repeat, Sparkles, Target, UserRound, Video } from "lucide-react";
 import { Checkbox, Dot } from "./ui";
 import { RuleChips } from "./Rules";
@@ -7,11 +7,24 @@ import { useContextMenu } from "./interact";
 import { useFilingState, useTaskActions, useTaskMenu } from "./menus";
 import { LoadMeter, LoeChip } from "./Capacity";
 import { fmtMin, indexTasks, loadByDay, meetingSpan, remainingOf, type Index } from "@/lib/capacity";
-import { dateLabel, groupCount, isRecurring, meetingPassed, plain, recurLabel, taskRef, type Group, type State, type Task } from "@/lib/model";
+import { dateLabel, dropPatch, groupCount, isRecurring, meetingPassed, plain, recurLabel, rowDrop, taskRef, type Group, type SortKey, type State, type Task } from "@/lib/model";
 
 type Props = {
   groups: Group[]; S: State; today: string; selected: string | null; hideProject: boolean; hideInit: boolean; hideAcct?: boolean;
   onOpen: (id: string) => void; onToggle: (t: Task) => void;
+  /** Drag and drop: dropping a task into a group applies the group's `drop` fields (lib/model.ts dropPatch). */
+  onMove?: (t: Task, patch: Partial<Task>) => void;
+  /** The groups to show while dragging, with empty drop targets kept (groupTasks keepEmpty). */
+  dragGroups?: () => Group[];
+  /** Ungrouped list's sort: when it's priority or due date, dropping onto a task takes its priority or date. */
+  rowSort?: SortKey;
+};
+
+/** Drag state shared with rows: the dragged task, the hovered target ("g:<key>" or "r:<id>"), and handlers. */
+type Dnd = {
+  dragId: string | null; over: string | null;
+  start: (e: DragEvent, t: Task) => void; end: () => void;
+  rowOver: (e: DragEvent, t: Task) => void; rowDrop: (e: DragEvent, t: Task) => void;
 };
 
 export default function TaskList(p: Props) {
@@ -23,6 +36,39 @@ export default function TaskList(p: Props) {
   // Ticks each minute so meetings pick up their checkbox and Cancelled button as they end.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(iv); }, []);
+  // ---- drag and drop ----
+  const [drag, setDrag] = useState<{ t: Task; groups: Group[] } | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const end = () => { clearTimeout(pending.current); setDrag(null); setOver(null); };
+  const accept = (e: DragEvent, key: string, patch: Partial<Task> | null) => {
+    e.stopPropagation();
+    if (!patch) return setOver(null); // its own group: swallow, so an outer group doesn't take it
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (over !== key) setOver(key);
+  };
+  const apply = (e: DragEvent, patch: Partial<Task> | null) => {
+    e.preventDefault(); e.stopPropagation();
+    if (drag && patch) p.onMove?.(drag.t, patch);
+    end();
+  };
+  const dnd: Dnd = {
+    dragId: drag?.t.id ?? null, over, end,
+    start: (e, t) => {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", t.num ? `${taskRef(t)} ${t.title}` : t.title);
+      // Swap in the drop-target groups after the browser has taken its drag image (changing the DOM in dragstart cancels it).
+      const groups = p.dragGroups?.() ?? p.groups;
+      pending.current = setTimeout(() => setDrag({ t, groups }), 0);
+    },
+    rowOver: (e, t) => {
+      if (!drag || !p.rowSort || t.id === drag.t.id) return;
+      accept(e, "r:" + t.id, dropPatch(drag.t, rowDrop(t, p.rowSort, p.today)));
+    },
+    rowDrop: (e, t) => { if (drag && p.rowSort) apply(e, dropPatch(drag.t, rowDrop(t, p.rowSort, p.today))); },
+  };
+  const groups = drag ? drag.groups : p.groups;
   let ri = 0; // running position, drives the row intro stagger
   /** Header load: a day's booked time vs capacity; elsewhere, the open effort left in the group (lib/capacity.ts). */
   const load = (g: Group) => {
@@ -41,8 +87,15 @@ export default function TaskList(p: Props) {
 
   const section = (g: Group, depth: number) => {
     const shut = collapsed.has(g.key);
+    // Groups without a `drop` (meetings, Overdue) let the drag fall through to the group around them.
+    const target = drag && g.drop ? {
+      onDragOver: (e: DragEvent) => accept(e, "g:" + g.key, dropPatch(drag.t, g.drop)),
+      onDrop: (e: DragEvent) => apply(e, dropPatch(drag.t, g.drop)),
+    } : {};
+    const empty = !g.tasks.length && !g.children?.length;
     return (
-      <section key={g.key} className={`group depth-${depth} ${g.kind === "meetings" ? "is-meetings" : ""}`} style={g.color ? ({ "--dc": g.color } as CSSProperties) : undefined}>
+      <section key={g.key} className={`group depth-${depth} ${g.kind === "meetings" ? "is-meetings" : ""} ${over === "g:" + g.key ? "is-drop" : ""}`}
+        style={g.color ? ({ "--dc": g.color } as CSSProperties) : undefined} {...target}>
         {g.label && (
           <button type="button" className={`group-head ${g.tone || ""} ${g.color ? "has-color" : ""}`} aria-expanded={!shut} onClick={() => toggle(g.key)}
             style={{ "--ri": ri++ } as CSSProperties}
@@ -50,7 +103,7 @@ export default function TaskList(p: Props) {
               { heading: `${g.label} · ${groupCount(g)}` },
               { label: shut ? "Expand" : "Collapse", icon: shut ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />, onSelect: () => toggle(g.key) },
               "sep",
-              { label: "Collapse all", icon: <ChevronsDownUp size={14} />, onSelect: () => setCollapsed(new Set(keys(p.groups))) },
+              { label: "Collapse all", icon: <ChevronsDownUp size={14} />, onSelect: () => setCollapsed(new Set(keys(groups))) },
               { label: "Expand all", icon: <ChevronsUpDown size={14} />, disabled: !collapsed.size, onSelect: () => setCollapsed(new Set()) },
             ])}>
             <ChevronDown size={14} className={`chev ${shut ? "is-shut" : ""}`} />
@@ -61,13 +114,19 @@ export default function TaskList(p: Props) {
           </button>
         )}
         {!shut && <>
-          {g.tasks.map((t) => <Row key={t.id} t={t} i={ri++} ix={ix} now={now} {...p} />)}
+          {drag && empty && <div className="drop-empty">Drop here</div>}
+          {g.tasks.map((t) => <Row key={t.id} t={t} i={ri++} ix={ix} now={now} dnd={dnd} {...p} />)}
           {g.children?.map((c) => section(c, depth + 1))}
         </>}
       </section>
     );
   };
-  return <div className="list">{p.groups.map((g) => section(g, 0))}</div>;
+  return (
+    <div className={`list ${drag ? "is-dragging" : ""}`}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}>
+      {groups.map((g) => section(g, 0))}
+    </div>
+  );
 }
 
 const FILING_STEPS = ["Reading your task…", "Choosing a project…", "Setting priority and due date…", "Adding tags and people…", "Almost done…"];
@@ -113,12 +172,12 @@ function MeetingTime({ t }: { t: Task }) {
   );
 }
 
-function Row(p: Props & { t: Task; i: number; ix: Index; now: number }) {
+function Row(p: Props & { t: Task; i: number; ix: Index; now: number; dnd: Dnd }) {
   const filing = useFilingState(p.t.id);
   return filing === "filing" ? <FilingRow t={p.t} i={p.i} /> : <TaskRow {...p} filed={filing === "filed"} />;
 }
 
-function TaskRow({ t, i, ix, now, S, today, selected, hideProject, hideInit, hideAcct, onOpen, onToggle, filed }: Props & { t: Task; i: number; ix: Index; now: number; filed: boolean }) {
+function TaskRow({ t, i, ix, now, S, today, selected, hideProject, hideInit, hideAcct, onOpen, onToggle, onMove, filed, dnd }: Props & { t: Task; i: number; ix: Index; now: number; filed: boolean; dnd: Dnd }) {
   const taskMenu = useTaskMenu();
   const actions = useTaskActions();
   const proj = S.projects.find((x) => x.id === t.projId);
@@ -134,7 +193,9 @@ function TaskRow({ t, i, ix, now, S, today, selected, hideProject, hideInit, hid
   const past = mtg && meetingPassed(t, now); // once it's over: tick it off, or mark it Cancelled (deletes the task)
   const repeatLabel = t.recur ? recurLabel(t.recur) : "Recurring";
   return (
-    <div role="button" tabIndex={0} className={`row ${mtg ? "is-meeting" : "is-todo"} ${past ? "is-past" : ""} ${t.done ? "is-done" : ""} ${selected === t.id ? "is-selected" : ""} ${filed ? "is-filed" : ""}`}
+    <div role="button" tabIndex={0} className={`row ${mtg ? "is-meeting" : "is-todo"} ${past ? "is-past" : ""} ${t.done ? "is-done" : ""} ${selected === t.id ? "is-selected" : ""} ${filed ? "is-filed" : ""} ${dnd.dragId === t.id ? "is-dragged" : ""} ${dnd.over === "r:" + t.id ? "is-drop" : ""}`}
+      draggable={!!onMove} onDragStart={(e) => dnd.start(e, t)} onDragEnd={dnd.end}
+      onDragOver={(e) => dnd.rowOver(e, t)} onDrop={(e) => dnd.rowDrop(e, t)}
       onClick={() => onOpen(t.id)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(t.id); }}
       onContextMenu={(e) => taskMenu(e, t)} style={{ "--ri": i } as CSSProperties}>
       {(!mtg || past) && <Checkbox done={t.done} pri={t.pri} onToggle={() => onToggle(t)} />}

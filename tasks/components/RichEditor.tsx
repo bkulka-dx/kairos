@@ -1,5 +1,5 @@
 "use client";
-import { useContext, useRef } from "react";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { SmartLinkContext } from "benbot/react";
 import { smartLink } from "./smartLinks";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
@@ -7,11 +7,18 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-task-list";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { Placeholder } from "@tiptap/extension-placeholder";
+import { TextStyle, Color } from "@tiptap/extension-text-style";
 import { dialog } from "./Feedback";
 import {
   Bold, Italic, Underline, Strikethrough, Code, Heading1, Heading2, List, ListOrdered, ListChecks,
-  Quote, SquareCode, Link, Eraser, Undo2, Redo2, Minus, type LucideIcon,
+  Quote, SquareCode, Link, Eraser, Undo2, Redo2, Minus, Baseline, ChevronDown, type LucideIcon,
 } from "lucide-react";
+
+// Text colours are stored as CSS variables (see --tc-* in globals.css) so they adapt to light/dark mode.
+const COLORS = [
+  ["Gray", "gray"], ["Red", "red"], ["Orange", "orange"], ["Yellow", "yellow"], ["Green", "green"],
+  ["Teal", "teal"], ["Blue", "blue"], ["Purple", "purple"], ["Magenta", "magenta"],
+].map(([label, k]) => ({ label, value: `var(--tc-${k})` }));
 
 type Btn = { icon: LucideIcon; label: string; key?: string; compact?: boolean; run: () => void };
 type Props = {
@@ -35,6 +42,7 @@ export default function RichEditor({ value, onChange, onSubmit, variant = "full"
       StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: false }),
       smartLink(() => linksRef.current),
       TaskList, TaskItem.configure({ nested: true }),
+      TextStyle, Color,
       Placeholder.configure({ placeholder }),
     ],
     content: value,
@@ -65,6 +73,23 @@ export default function RichEditor({ value, onChange, onSubmit, variant = "full"
     },
   }) ?? {};
 
+  const color = useEditorState({
+    editor,
+    selector: ({ editor: e }) => (e?.getAttributes("textStyle").color as string | undefined) ?? "",
+  }) ?? "";
+
+  const [colorOpen, setColorOpen] = useState(false);
+  const colorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!colorOpen) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !colorRef.current?.contains(e.target as Node)) setColorOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [colorOpen]);
+
   if (view) return <EditorContent editor={editor} />;
   if (!editor) return <div className={`editor editor-loading-${variant}`} />;
   const c = () => editor.chain().focus();
@@ -76,6 +101,31 @@ export default function RichEditor({ value, onChange, onSubmit, variant = "full"
     if (!url || url === "https://") c().extendMarkRange("link").unsetLink().run();
     else c().extendMarkRange("link").setLink({ href: url.trim() }).run();
   };
+
+  const pickColor = (v: string) => {
+    if (v) c().setColor(v).run(); else c().unsetColor().run();
+    setColorOpen(false);
+  };
+  const colorPicker = variant === "full" && (
+    <div className="editor-group ecolor" ref={colorRef}>
+      <button type="button" data-tip="Text color" aria-label="Text color" aria-haspopup="true" aria-expanded={colorOpen}
+        className={`ebtn ebtn-color ${color ? "is-active" : ""}`}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setColorOpen((o) => !o)}>
+        <Baseline size={15} style={color ? { color } : undefined} /><ChevronDown size={10} />
+      </button>
+      {colorOpen && (
+        <div className="ecolor-pop" role="menu" aria-label="Text color">
+          <button type="button" role="menuitem" className={`ecolor-swatch is-default ${!color ? "is-active" : ""}`} data-tip="Default"
+            aria-label="Default color" onMouseDown={(e) => e.preventDefault()} onClick={() => pickColor("")}>A</button>
+          {COLORS.map((o) => (
+            <button key={o.value} type="button" role="menuitem" className={`ecolor-swatch ${color === o.value ? "is-active" : ""}`}
+              data-tip={o.label} aria-label={o.label} style={{ color: o.value }}
+              onMouseDown={(e) => e.preventDefault()} onClick={() => pickColor(o.value)}>A</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   const groups: Btn[][] = [
     [
@@ -107,7 +157,7 @@ export default function RichEditor({ value, onChange, onSubmit, variant = "full"
     <div className={`editor editor-${variant}`}>
       <div className="editor-bar" role="toolbar" aria-label="Formatting">
         {groups.map((all) => all.filter((b) => variant === "full" || b.compact)).filter((g) => g.length).map((g, i) => (
-          <div className="editor-group" key={i}>
+          <Fragment key={i}><div className="editor-group">
             {g.map((b) => {
               const disabled = (b.label.startsWith("Undo") && !active.undo) || (b.label.startsWith("Redo") && !active.redo);
               return (
@@ -118,7 +168,7 @@ export default function RichEditor({ value, onChange, onSubmit, variant = "full"
                 </button>
               );
             })}
-          </div>
+          </div>{i === 0 && colorPicker}</Fragment>
         ))}
       </div>
       <EditorContent editor={editor} />

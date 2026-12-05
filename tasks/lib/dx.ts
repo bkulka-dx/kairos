@@ -9,23 +9,27 @@
 //  Signals       DX_LOW_PARTICIPATION (0.6) · DX_DXI_DROP (2) · DX_DRIVER_DROP (5) · DX_SNAPSHOT_STALE_DAYS (180)
 //
 // Guardrails: per-customer org tokens live only in the macOS Keychain and reach `dx` through that one process's env
-// (never argv, never data/, never the browser or MCP). Only the read commands in READ can run. Every refresh re-checks
-// `dx auth whoami` against the account verified at connect time and stops on a mismatch. Only aggregates are fetched —
-// never snapshot comments.
-import { spawn } from "child_process";
+// (never argv, never data/, never the browser or MCP). Only commands in the registry (lib/dx/cli.ts) can run, with
+// validated arguments. Every read re-checks `dx auth whoami` against the account verified at connect time (memoized
+// briefly) and stops on a mismatch. Survey comments ("sensitive") are fetched on demand only and never cached.
+// Writes never run from here — only from an approved proposal (lib/dx/proposals.ts).
 import { promises as fs } from "fs";
 import path from "path";
-import type { Account, Health, State } from "./model";
+import { uid, type Account, type Health, type State, type Suggestion } from "./model";
 import {
   DEFAULT_STAFF_URL, DEFAULT_WEB_URL, dxSignals, healthHint, isConnected, staffLink,
   type DxAccountStatus, type DxDriver, type DxLink, type DxSnapshot, type DxStatus, type DxSummary, type DxThresholds,
 } from "./dxShared";
 import { load, mutate } from "./serverStore";
+import { cliStatus, dx, DxError, identity, spec, type Args, type Ctx } from "./dx/cli";
+import { ITEM_OK, TOKEN_OK, kcDelete, kcGet, kcHas, kcSet, keychainOk } from "./dx/tokens";
+import { staffCtx, staffReady, staffWrites, targetId } from "./dx/staff";
+import { guardQuery, guardVariables, shapeRows } from "./dx/query";
+
+export { DxError } from "./dx/cli";
 
 const env = (k: string, d: string) => process.env[k]?.trim() || d;
 const num = (k: string, d: number) => { const n = Number(process.env[k]); return Number.isFinite(n) && process.env[k] !== "" ? n : d; };
-const BIN = () => env("DX_CLI_BIN", "dx");
-const SERVICE = () => env("DX_KEYCHAIN_SERVICE", "tasks-dx");
 export const STAFF_URL = () => env("DX_STAFF_URL", DEFAULT_STAFF_URL);
 const CACHE_MS = () => num("DX_CACHE_HOURS", 6) * 36e5;
 export const thresholds = (): DxThresholds => ({
@@ -34,105 +38,17 @@ export const thresholds = (): DxThresholds => ({
 });
 const inDigest = () => process.env.DX_IN_DIGEST === "true";
 
-export class DxError extends Error {}
-
-// ---------- process runner (no shell) ----------
-type Out = { code: number; out: string; err: string };
-function run(bin: string, args: string[], o: { env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): Promise<Out> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { env: o.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
-    let out = "", err = "";
-    const t = setTimeout(() => p.kill("SIGKILL"), o.timeout ?? 30_000);
-    p.stdout.on("data", (d) => { out += d; if (out.length > 32e6) p.kill("SIGKILL"); });
-    p.stderr.on("data", (d) => { err += d; });
-    p.on("error", (e) => { clearTimeout(t); reject(e); });
-    p.on("close", (code) => { clearTimeout(t); resolve({ code: code ?? -1, out, err }); });
-    p.stdin.end(o.input ?? "");
-  });
-}
-
-// ---------- Keychain ----------
-const keychainOk = () => process.platform === "darwin";
-const SAFE = /^[\x21-\x7e]+$/; // printable ASCII, no spaces
-const QUOTE_SAFE = (s: string) => SAFE.test(s) && !/["\\]/.test(s);
-
+// ---------- Keychain (per-account org tokens; helpers in lib/dx/tokens.ts) ----------
 function itemName(a: Account, dx: DxLink | undefined = a.dx) {
   const vars: Record<string, string> = { accountId: a.id, dxId: dx?.accountId ?? "", staffId: dx?.staffId ?? "", name: a.name };
   const name = env("DX_KEYCHAIN_ACCOUNT", "{accountId}").replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
-  if (!name || !/^[\w .@:-]+$/.test(name)) throw new DxError(`DX_KEYCHAIN_ACCOUNT produced an unusable Keychain item name for ${a.name}.`);
+  if (!name || !ITEM_OK.test(name)) throw new DxError(`DX_KEYCHAIN_ACCOUNT produced an unusable Keychain item name for ${a.name}.`);
   return name;
 }
-function needKeychain() { if (!keychainOk()) throw new DxError("Token storage uses the macOS Keychain; this server isn't running on macOS."); }
-
-async function hasToken(a: Account): Promise<boolean> {
-  if (!keychainOk()) return false;
-  try { return (await run("security", ["find-generic-password", "-s", SERVICE(), "-a", itemName(a)])).code === 0; } catch { return false; }
-}
-async function getToken(a: Account): Promise<string> {
-  needKeychain();
-  const r = await run("security", ["find-generic-password", "-s", SERVICE(), "-a", itemName(a), "-w"]);
-  if (r.code === 44) throw new DxError(`No DX token saved for ${a.name}. Connect it from the account page.`);
-  if (r.code !== 0) throw new DxError(`Keychain read failed for ${a.name} (security exited ${r.code}).`);
-  return r.out.trim();
-}
-/** `security -i` reads the command from stdin, so the token never appears in a process listing. */
-async function setToken(a: Account, dx: DxLink, token: string) {
-  needKeychain();
-  const svc = SERVICE(), item = itemName(a, dx);
-  if (!QUOTE_SAFE(svc) || !/^[\w .@:-]+$/.test(item)) throw new DxError("Keychain service or item name contains unsupported characters.");
-  const r = await run("security", ["-i"], { input: `add-generic-password -U -s "${svc}" -a "${item}" -l "DX token: ${item}" -w "${token}"\n` });
-  if (r.code !== 0 || /returned -?\d+/.test(r.err)) throw new DxError("Couldn't save the token to the Keychain.");
-}
-async function deleteToken(a: Account) {
-  if (!keychainOk()) return;
-  await run("security", ["delete-generic-password", "-s", SERVICE(), "-a", itemName(a)]).catch(() => {});
-}
-
-// ---------- DX CLI (read-only allowlist) ----------
-const READ = ["auth whoami", "snapshots list", "snapshots driverScores list", "snapshots dxiScores list", "scorecards list"] as const;
-type ReadCmd = (typeof READ)[number];
-type Ctx = { token: string; apiBase?: string; webBase?: string };
-
-function cliEnv(c: Ctx): NodeJS.ProcessEnv {
-  const e: NodeJS.ProcessEnv = { ...process.env, DX_API_TOKEN: c.token };
-  const api = c.apiBase || process.env.DX_API_BASE_URL, web = c.webBase || process.env.DX_WEB_BASE_URL;
-  if (api) e.DX_API_BASE_URL = api; else delete e.DX_API_BASE_URL;
-  if (web) e.DX_WEB_BASE_URL = web; else delete e.DX_WEB_BASE_URL;
-  return e;
-}
-const redact = (s: string, token: string) => (token ? s.split(token).join("•••") : s).replace(/\s+/g, " ").trim().slice(0, 300);
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function dx(c: Ctx, cmd: ReadCmd, flags: Record<string, string> = {}): Promise<any> {
-  if (!READ.includes(cmd)) throw new DxError(`Command not allowed: dx ${cmd}`);
-  const args = [...cmd.split(" ")];
-  for (const [k, v] of Object.entries(flags)) {
-    if (!/^[a-z][\w-]*$/i.test(k) || !/^[\w.,:-]+$/.test(v)) throw new DxError("Invalid CLI argument.");
-    args.push(`--${k}`, v);
-  }
-  args.push("--json");
-  let r: Out;
-  try { r = await run(BIN(), args, { env: cliEnv(c), timeout: 45_000 }); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new DxError(`DX CLI not found ("${BIN()}"). Install it with: npm install -g @get-dx/cli`);
-    throw e;
-  }
-  if (r.code !== 0) throw new DxError(`dx ${cmd}: ${redact(r.err || r.out, c.token) || `exited ${r.code}`}`);
-  try { return JSON.parse(r.out); } catch { throw new DxError(`dx ${cmd}: unexpected (non-JSON) output`); }
-}
-
-let cliInfo: { at: number; v: DxStatus["cli"] } | null = null;
-async function cliStatus(): Promise<DxStatus["cli"]> {
-  if (cliInfo && Date.now() - cliInfo.at < 5 * 60_000) return cliInfo.v;
-  let v: DxStatus["cli"];
-  try {
-    const r = await run(BIN(), ["--version"], { timeout: 10_000 });
-    v = r.code === 0 ? { ok: true, version: r.out.trim().split("\n")[0] } : { ok: false, error: redact(r.err || r.out, "") };
-  } catch (e) {
-    v = { ok: false, error: (e as NodeJS.ErrnoException).code === "ENOENT" ? `"${BIN()}" not found — npm install -g @get-dx/cli` : String(e) };
-  }
-  cliInfo = { at: Date.now(), v };
-  return v;
-}
+const hasToken = (a: Account) => kcHas(itemName(a)).catch(() => false);
+const getToken = (a: Account) => kcGet(itemName(a), a.name);
+const setToken = (a: Account, dx: DxLink, token: string) => kcSet(itemName(a, dx), token);
+const deleteToken = (a: Account) => kcDelete(itemName(a));
 
 // ---------- parsing (defensive: field names follow the DX Web API, with fallbacks) ----------
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -143,13 +59,6 @@ const list = (j: any, ...keys: string[]): any[] => {
   for (const k of keys) { if (Array.isArray(j?.[k])) return j[k]; if (Array.isArray(j?.data?.[k])) return j.data[k]; }
   return Array.isArray(j?.data) ? j.data : [];
 };
-function identity(j: any) {
-  const a = j?.account ?? j?.data?.account ?? j?.organization ?? j;
-  const id = String(a?.id ?? a?.account_id ?? j?.account_id ?? "").trim();
-  const name = String(a?.name ?? a?.account_name ?? j?.account_name ?? "").trim();
-  if (!id && !name) throw new DxError("Couldn't read the DX account from `dx auth whoami`.");
-  return { id: id || name, name: name || id, tokenType: (j?.token_type ?? j?.tokenType ?? j?.type ?? null) as string | null };
-}
 const snap = (s: any): DxSnapshot => ({
   id: String(s.id), scheduledFor: s.scheduled_for ?? s.scheduledFor ?? s.start_date ?? null,
   completedAt: s.completed_at ?? s.completedAt ?? null, completed: n(s.completed_count ?? s.completedCount), total: n(s.total_count ?? s.totalCount),
@@ -170,17 +79,47 @@ function dxiOf(j: any) {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-/** Check that the token still reaches the account verified at connect time. */
-function verify(a: Account, who: { id: string; name: string }) {
+/** Check that the token still reaches the account verified at connect time (staff: the account it targets). */
+function verify(a: Account, who: { id: string; name: string }, via: Via = "org") {
   const want = a.dx;
-  if (!want?.accountId) throw new DxError(`${a.name} isn't connected to DX.`);
-  if (want.accountId !== who.id) throw new DxError(`Verification failed: the saved token for ${a.name} now reaches "${who.name}" (${who.id}), expected "${want.accountName}" (${want.accountId}). Stopped.`);
+  const expect = via === "org" ? want?.accountId : targetId(a);
+  if (!expect) throw new DxError(`${a.name} isn't connected to DX.`);
+  const ok = who.id === expect || (via === "staff" && (who.id === want?.staffId || who.id === want?.accountId));
+  if (!ok) throw new DxError(`Verification failed: the ${via === "staff" ? "staff token, targeted at" : "saved token for"} ${a.name} reaches "${who.name}" (${who.id}), expected ${want?.accountName ? `"${want.accountName}" ` : ""}(${expect}). Stopped.`);
+}
+
+type Via = "org" | "staff";
+/** Org token when the account has one; otherwise the staff token targeted at it (lib/dx/staff.ts). */
+async function ctxFor(a: Account): Promise<{ ctx: Ctx; via: Via }> {
+  if (isConnected(a) && (await hasToken(a))) return { ctx: await orgCtx(a), via: "org" };
+  return { ctx: await staffCtx(a), via: "staff" };
+}
+/** Readable at all: an org connection, or staff access that can target it. */
+export async function reachable(a: Account): Promise<boolean> {
+  return isConnected(a) || (await staffReady(a));
+}
+
+async function orgCtx(a: Account): Promise<Ctx> {
+  return { token: await getToken(a), apiBase: a.dx?.apiBase, webBase: a.dx?.webBase };
+}
+/** accountId:via → when whoami last matched. Reads re-verify after VERIFY_MS. */
+const verified = new Map<string, number>();
+const VERIFY_MS = 10 * 60_000;
+const forget = (id: string) => { verified.delete(id + ":org"); verified.delete(id + ":staff"); };
+async function verifiedCtx(a: Account): Promise<{ ctx: Ctx; via: Via }> {
+  const r = await ctxFor(a), k = `${a.id}:${r.via}`;
+  if (Date.now() - (verified.get(k) ?? 0) > VERIFY_MS) {
+    verify(a, identity(await dx(r.ctx, "auth whoami")), r.via);
+    verified.set(k, Date.now());
+  }
+  return r;
 }
 
 async function fetchSummary(a: Account): Promise<DxSummary> {
-  const c: Ctx = { token: await getToken(a), apiBase: a.dx?.apiBase, webBase: a.dx?.webBase };
+  const { ctx: c, via } = await ctxFor(a);
   const who = identity(await dx(c, "auth whoami"));
-  verify(a, who);
+  verify(a, who, via);
+  verified.set(`${a.id}:${via}`, Date.now());
   const errors: string[] = [];
   const soft = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e) => { errors.push(e instanceof Error ? e.message : String(e)); return null; });
 
@@ -192,8 +131,8 @@ async function fetchSummary(a: Account): Promise<DxSummary> {
   let drv: DxDriver[] = [], dxi: DxSummary["dxi"] = null;
   if (latest) {
     const [d1, d0, x1, x0] = await Promise.all([
-      soft(dx(c, "snapshots driverScores list", { id: latest.id })), previous ? soft(dx(c, "snapshots driverScores list", { id: previous.id })) : null,
-      soft(dx(c, "snapshots dxiScores list", { id: latest.id })), previous ? soft(dx(c, "snapshots dxiScores list", { id: previous.id })) : null,
+      soft(dx(c, "snapshots driverScores list", { flags: { id: latest.id } })), previous ? soft(dx(c, "snapshots driverScores list", { flags: { id: previous.id } })) : null,
+      soft(dx(c, "snapshots dxiScores list", { flags: { id: latest.id } })), previous ? soft(dx(c, "snapshots dxiScores list", { flags: { id: previous.id } })) : null,
     ]);
     const prevBy = new Map(d0 ? drivers(d0).map((d) => [d.name, d.score]) : []);
     drv = d1 ? drivers(d1).map((d) => ({ ...d, vsPrev: d.vsPrev ?? (d.score !== null && prevBy.get(d.name) != null ? r1(d.score - prevBy.get(d.name)!) : null) })) : [];
@@ -210,6 +149,7 @@ async function fetchSummary(a: Account): Promise<DxSummary> {
 // ---------- cache (data/dx-cache.json, aggregates only) ----------
 type CacheEntry = { summary?: DxSummary; error?: string; errorAt?: number };
 type Cache = Record<string, CacheEntry>;
+export const DATA_DIR = path.dirname(process.env.TASKS_FILE || path.join(process.cwd(), "data", "tasks.json"));
 const CACHE = path.join(path.dirname(process.env.TASKS_FILE || path.join(process.cwd(), "data", "tasks.json")), "dx-cache.json");
 let cacheChain: Promise<unknown> = Promise.resolve();
 async function readCache(): Promise<Cache> { try { return JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ CACHE, "utf8")); } catch { return {}; } }
@@ -224,6 +164,95 @@ function editCache(fn: (c: Cache) => Cache): Promise<Cache> {
   });
   cacheChain = p.catch(() => {});
   return p;
+}
+
+/** Every cached summary (for benbot context; no network). */
+export async function cachedSummaries(): Promise<Record<string, DxSummary>> {
+  const c = await readCache();
+  return Object.fromEntries(Object.entries(c).filter(([, e]) => e.summary).map(([k, e]) => [k, e.summary!]));
+}
+
+// ---------- keyed read cache (data/dx-reads.json; read-kind commands only) ----------
+type ReadEntry = { at: number; data: unknown };
+const READS = path.join(path.dirname(CACHE), "dx-reads.json");
+const READS_MAX = 400;
+let readsChain: Promise<unknown> = Promise.resolve();
+async function readReads(): Promise<Record<string, ReadEntry>> { try { return JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ READS, "utf8")); } catch { return {}; } }
+/** Stable cache key for (account, command, args). */
+export const readKey = (accountId: string, cmd: string, a: Args = {}) =>
+  JSON.stringify([accountId, cmd, a.arg ?? null, Object.entries(a.flags ?? {}).filter(([, v]) => v !== undefined && v !== "" && v !== false).sort(([x], [y]) => x.localeCompare(y))]);
+/** Only "read" entries with a ttl may be stored — sensitive output (survey comments) never touches disk. */
+export const cacheable = (cmd: string) => { const sp = spec(cmd); return !!sp && sp.kind === "read" && (sp.ttl ?? 0) > 0; };
+function putRead(key: string, cmd: string, data: unknown) {
+  if (!cacheable(cmd)) throw new DxError(`dx ${cmd} output is never cached.`);
+  const p = readsChain.then(async () => {
+    const all = await readReads();
+    all[key] = { at: Date.now(), data };
+    const keys = Object.keys(all);
+    if (keys.length > READS_MAX) keys.sort((x, y) => all[x].at - all[y].at).slice(0, keys.length - READS_MAX).forEach((k) => delete all[k]);
+    await fs.mkdir(path.dirname(READS), { recursive: true });
+    const tmp = `${READS}.${process.pid}.tmp`;
+    await fs.writeFile(/*turbopackIgnore: true*/ tmp, JSON.stringify(all));
+    await fs.rename(tmp, READS);
+  });
+  readsChain = p.catch(() => {});
+  return p;
+}
+async function dropReads(accountId: string) {
+  const p = readsChain.then(async () => {
+    const all = await readReads(), pre = JSON.stringify([accountId]).slice(0, -1) + ",";
+    let hit = false;
+    for (const k of Object.keys(all)) if (k.startsWith(pre)) { delete all[k]; hit = true; }
+    if (hit) await fs.writeFile(/*turbopackIgnore: true*/ READS, JSON.stringify(all));
+  });
+  readsChain = p.catch(() => {});
+  return p;
+}
+
+export type ReadResult = { data: unknown; cached: boolean; at: number; sensitive: boolean; via?: Via };
+
+/**
+ * Run any read/sensitive registry command for a connected account (verified token). Cached per the registry ttl
+ * unless `fresh`. Writes are refused here.
+ */
+export async function dxRead(accountId: string, cmd: string, a: Args = {}, o: { fresh?: boolean } = {}): Promise<ReadResult> {
+  const sp = spec(cmd);
+  if (!sp) throw new DxError(`Command not allowed: dx ${cmd}`);
+  if (sp.kind === "write") throw new DxError(`dx ${cmd} changes the customer's DX instance; propose it with dx_propose_change instead.`);
+  const acct = find(await load(), accountId);
+  if (!(await reachable(acct))) throw new DxError(`${acct.name} isn't connected to DX. Connect an org token from the account page${acct.dx?.staffId ? "" : ", or add its Staff Tools link so the staff token can reach it"}.`);
+  const key = readKey(acct.id, cmd, a), ttl = (sp.ttl ?? 0) * 60_000;
+  if (!o.fresh && cacheable(cmd)) {
+    const hit = (await readReads())[key];
+    if (hit && Date.now() - hit.at < ttl) return { data: hit.data, cached: true, at: hit.at, sensitive: false };
+  }
+  const { ctx, via } = await verifiedCtx(acct);
+  const data = await dx(ctx, cmd, a);
+  if (cacheable(cmd)) await putRead(key, cmd, data).catch(() => {});
+  return { data, cached: false, at: Date.now(), sensitive: sp.kind === "sensitive", via };
+}
+
+/**
+ * Run a write command for a connected account (verified token, fresh identity check). Only lib/dx/proposals.ts calls
+ * this, from an approved proposal; it is not exposed to MCP. Drops the account's cached reads afterwards.
+ */
+export async function dxWriteApproved(accountId: string, cmd: string, a: Args, input?: string): Promise<unknown> {
+  const sp = spec(cmd);
+  if (!sp || sp.kind !== "write") throw new DxError(`Not a write command: dx ${cmd}`);
+  const acct = find(await load(), accountId);
+  if (!(await reachable(acct))) throw new DxError(`${acct.name} isn't connected to DX.`);
+  forget(acct.id); // always re-verify right before a write
+  const { ctx, via } = await verifiedCtx(acct);
+  if (via === "staff" && !staffWrites()) throw new DxError(`${acct.name} has no org token, and writes through the staff token are off (DX_STAFF_WRITES). Connect an org token to apply changes.`);
+  try { return await dx(ctx, cmd, a, { allowWrite: true, input }); } finally { await dropReads(acct.id).catch(() => {}); }
+}
+
+/** Guarded Data Studio query (one SELECT/WITH, LIMIT enforced, rows capped). */
+export async function studioQuery(accountId: string, sql: string, o: { variables?: Record<string, string | number | string[]>; limit?: number; fresh?: boolean } = {}) {
+  const max = num("DX_QUERY_MAX_ROWS", 500);
+  const g = guardQuery(sql, { max, limit: o.limit });
+  const r = await dxRead(accountId, "studio query", { arg: g.sql, flags: { variable: guardVariables(o.variables) } }, { fresh: o.fresh });
+  return { sql: g.sql, addedLimit: g.addedLimit, cached: r.cached, at: r.at, ...shapeRows(r.data, max) };
 }
 
 // ---------- public API ----------
@@ -282,7 +311,6 @@ export async function status(): Promise<DxStatus> {
   return { platform: process.platform, keychain: keychainOk(), cli: await cliStatus(), staffUrlTemplate: tpl, cacheHours: CACHE_MS() / 36e5, inDigest: inDigest(), thresholds: t, accounts };
 }
 
-const TOKEN = /^[\x21-\x7e]{8,4096}$/;
 const cleanBase = (u?: string) => {
   const v = u?.trim().replace(/\/+$/, "");
   if (!v) return undefined;
@@ -296,7 +324,7 @@ const cleanBase = (u?: string) => {
  */
 export async function connect(o: { accountId: string; token: string; apiBase?: string; webBase?: string; confirm?: { id: string; name: string } }) {
   const token = o.token?.trim();
-  if (!token || !TOKEN.test(token) || /["\\]/.test(token)) throw new DxError("That doesn't look like a DX token.");
+  if (!token || !TOKEN_OK(token)) throw new DxError("That doesn't look like a DX token.");
   const apiBase = cleanBase(o.apiBase), webBase = cleanBase(o.webBase);
   const a = find(await load(), o.accountId);
   const who = identity(await dx({ token, apiBase, webBase }, "auth whoami"));
@@ -307,7 +335,9 @@ export async function connect(o: { accountId: string; token: string; apiBase?: s
   await setToken(a, link, token);
   await mutate((s) => ({ ...s, accounts: s.accounts.map((x) => (x.id === a.id ? { ...x, dx: link } : x)) }));
   tokenCache = null;
+  forget(a.id);
   await editCache((c) => { const n = { ...c }; delete n[a.id]; return n; });
+  await dropReads(a.id);
   refresh(a.id).catch(() => {});
   return { pending: false as const, account: who };
 }
@@ -320,7 +350,9 @@ export async function disconnect(accountId: string) {
     ...s, accounts: s.accounts.map((x) => (x.id === accountId ? { ...x, dx: x.dx?.staffId ? { staffId: x.dx.staffId } : undefined } : x)),
   }));
   tokenCache = null;
+  forget(accountId);
   await editCache((c) => { const n = { ...c }; delete n[accountId]; return n; });
+  await dropReads(accountId);
 }
 
 /** For the Slack digest: bad signals per account, from cache only (opt-in via DX_IN_DIGEST=true). */
@@ -330,6 +362,47 @@ export async function digestSignals(S: State): Promise<{ name: string; health: H
   return S.accounts.filter(isConnected).map((a) => ({
     name: a.name, health: a.health, signals: dxSignals(c[a.id]?.summary, t).filter((x) => x.tone === "bad" || x.kind === "results" || x.kind === "open").map((x) => x.text),
   })).filter((x) => x.signals.length);
+}
+
+// ---------- DX signals → ghost tasks (daily sync) ----------
+const escHtml = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** De-duplication key: one ghost task per account, signal kind, snapshot (and driver). Declined ones stay declined. Pure. */
+export function signalKey(accountId: string, sum: DxSummary, sig: { kind: string; text: string }): string {
+  const snap = sig.kind === "open" ? sum.current?.id : sum.latest?.id;
+  const sub = sig.kind === "driver" ? sig.text.split(/ down /)[0] : sig.kind === "stale" ? new Date(sum.at).toISOString().slice(0, 7) : "";
+  return `dx:${accountId}:${sig.kind}:${snap ?? "none"}${sub ? ":" + sub : ""}`;
+}
+
+/**
+ * Refresh DX for the accounts that matter today and propose a ghost task for each new bad signal. Never creates real
+ * tasks (Ben accepts or declines ghost tasks). Default scope: accounts with open tickets or open tasks; `all` for every
+ * reachable account.
+ */
+export async function syncDx(o: { all?: boolean; refresh?: boolean } = {}) {
+  const S = await load(), t = thresholds(), tpl = STAFF_URL();
+  const busy = new Set([...S.tickets.filter((x) => !x.closedAt && x.status !== "closed").map((x) => x.accountId), ...S.tasks.filter((x) => !x.done).map((x) => x.accountId)].filter(Boolean) as string[]);
+  const scope: Account[] = [];
+  for (const a of S.accounts.filter((x) => x.dx && x.health !== "churned" && (o.all || busy.has(x.id)))) if (await reachable(a)) scope.push(a);
+  const have = new Set((S.suggestions ?? []).map((g) => g.key));
+  const fresh: Suggestion[] = [], errors: string[] = [];
+  for (const a of scope) {
+    let sum: DxSummary;
+    try { sum = await summaryFor(a.id, !!o.refresh); } catch (e) { errors.push(`${a.name}: ${(e as Error).message}`); continue; }
+    for (const sig of dxSignals(sum, t).filter((x) => x.tone === "bad")) {
+      const key = signalKey(a.id, sum, sig);
+      if (have.has(key)) continue;
+      have.add(key);
+      const url = staffLink(tpl, a) ?? a.dx?.webBase ?? process.env.DX_WEB_BASE_URL ?? DEFAULT_WEB_URL;
+      fresh.push({
+        id: uid(), source: "dx", key, status: "pending", title: `${a.name}: ${sig.text}`,
+        desc: `<p>DX signal for <b>${escHtml(a.name)}</b> (as of ${new Date(sum.at).toISOString().slice(0, 10)}): ${escHtml(sig.text)}.</p><p>Ask benbot “What does DX show for ${escHtml(a.name)}?” to dig in.</p>`,
+        why: `DX: ${sig.text}`, due: null, pri: sig.kind === "dxi" || sig.kind === "participation" ? 2 : 3, accountId: a.id, tags: ["dx"],
+        from: "DX", url, loe: "s", created: Date.now(),
+      });
+    }
+  }
+  if (fresh.length) await mutate((s) => ({ ...s, suggestions: [...(s.suggestions ?? []), ...fresh.filter((g) => !(s.suggestions ?? []).some((x) => x.key === g.key))] }), "dx-sync");
+  return { accounts_checked: scope.map((a) => a.name), ghost_tasks: fresh.map((g) => g.title), errors };
 }
 
 // The timers below are started once per process, but call through `g`, which every evaluation of this module

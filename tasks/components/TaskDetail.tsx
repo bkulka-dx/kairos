@@ -3,25 +3,24 @@ import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from
 import {
   AlignLeft, Calendar, ChevronRight, CornerLeftUp, Flag, FolderClosed, ListTree, MessageSquare,
   Pencil, Plus, Repeat, FileText, RefreshCw, CircleCheck, CircleAlert, Clock, Target, Trash2, UserRound, Users, X, Building2, Tag, Copy, ShieldCheck,
-  Ellipsis, CornerDownRight, ArrowUpToLine, Gauge, Scissors, CircleDashed,
+  Ellipsis, Gauge, Scissors, CircleDashed,
 } from "lucide-react";
 import { LoadMeter, LoePicker } from "./Capacity";
 import { dayLoad, fmtMin, indexTasks, meetingSpan, sizeInfo, type Index } from "@/lib/capacity";
 import { ruleRef } from "@/lib/rules";
 import { copy, useContextMenu, useDropdown } from "./interact";
-import { pickTask } from "./TaskPicker";
 import { askItems, ctxItem, useAsk } from "./ask";
-import { useTaskMenu } from "./menus";
+import { taskItems, useTaskActions, useTaskMenu } from "./menus";
 import RichEditor from "./RichEditor";
 import Tickets from "./Tickets";
-import NotesSection from "./Notes";
+import LinkedDocs from "./LinkedDocs";
+import ClaudeContext from "./ClaudeContext";
 import { TaskPeople } from "./People";
 import { InspectNav } from "./inspect";
 import { nameFromEmail } from "./PersonChip";
 import { Checkbox, Dot, IconButton } from "./ui";
-import { LOE, LOE_SIZES, addDays, allTags, dateLabel, descendants, firstDue, normTag, recurLabel, sortTasks, taskRef, uid, type Comment, type Recur, type State, type Task } from "@/lib/model";
+import { LOE, LOE_SIZES, addDays, allTags, dateLabel, firstDue, normTag, recurLabel, sortTasks, taskRef, uid, type Comment, type Recur, type State, type Task } from "@/lib/model";
 import { dialog, toast } from "./Feedback";
-import { reparentTask } from "@/lib/ops";
 
 type Props = {
   task: Task; S: State;
@@ -46,27 +45,10 @@ export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiativ
   const today = addDays(0);
   const dropdown = useDropdown();
 
-  /** "Reassign as subtask to…": search for the new parent (not this task or its own subtasks). */
-  const reassign = async () => {
-    const skip = new Set([t.id, ...descendants(S.tasks, t.id)]);
-    // Same project first, then most recently created; open tasks only.
-    const tasks = S.tasks.filter((x) => !x.done && !skip.has(x.id))
-      .sort((a, b) => +(b.projId === t.projId) - +(a.projId === t.projId) || b.created - a.created);
-    const p = await pickTask(S, {
-      title: "Reassign as subtask to…", body: `“${t.title}”${S.tasks.some((x) => x.parentId === t.id) ? " and its subtasks move" : " moves"} under the task you pick, into its project.`,
-      tasks, note: (x) => (x.id === t.parentId ? "current parent" : undefined),
-    });
-    if (!p || p.id === t.parentId) return;
-    upd((s) => reparentTask(s, t.id, p.id), `Make subtask of “${p.title}”`);
-    toast(`Moved under “${p.title}”`, { tone: "ok", action: { label: "Open parent", run: () => open(p.id) } });
-  };
-  const moreItems = () => [
-    { label: "Reassign as subtask to…", icon: <CornerDownRight size={14} />, onSelect: reassign },
-    ...(t.parentId ? [{ label: "Move out to a top-level task", icon: <ArrowUpToLine size={14} />, onSelect: () => {
-      upd((s) => reparentTask(s, t.id, null), "Make top-level task");
-      toast("Now a top-level task", { tone: "ok" });
-    } }] : []),
-  ];
+  // "More options": everything the task's right-click menu offers (components/menus.tsx), minus Open.
+  const actions = useTaskActions();
+  const ask = useAsk();
+  const moreItems = () => (actions ? taskItems(t, actions, ask, { inspector: true }) : []);
 
   const onInit = async (v: string) => {
     if (v !== "__new") return set({ initId: v || null });
@@ -190,10 +172,11 @@ export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiativ
         </section>
 
         {t.meeting && <Transcription t={t} />}
-        <NotesSection S={S} by={{ taskId: t.id }} />
+        <LinkedDocs S={S} upd={upd} type="task" id={t.id} />
         <Tickets t={t} S={S} upd={upd} />
         <Subtasks t={t} S={S} patch={patch} addSubtask={addSubtask} remove={remove} open={open} today={today} />
         <Comments t={t} set={set} />
+        <ClaudeContext key={t.id} type="task" id={t.id} />
 
         <p className="stamp">
           Created {stamp(t.created)}{t.done && t.doneAt && <> · Completed {stamp(t.doneAt)}</>}

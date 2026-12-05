@@ -5,6 +5,8 @@ import { ChevronDown, ChevronRight, ExternalLink, Link2, ListPlus, Plus, Ticket 
 import { Checkbox, IconButton } from "./ui";
 import { dialog } from "./Feedback";
 import { InspectNav, useInspect } from "./inspect";
+import LinkedDocs from "./LinkedDocs";
+import ClaudeContext from "./ClaudeContext";
 import { Avatar } from "./People";
 import { personFor } from "./PersonDetail";
 import { TICKET_PHASES, TICKET_SOURCES, addDays, ticketPhase, uid, type State, type Task, type Ticket } from "@/lib/model";
@@ -31,7 +33,7 @@ export function makeTask(upd: Upd, t: Ticket, open?: (id: string) => void) {
   const desc = [t.summary, [t.requester && `**Requested by** ${t.requester}`, t.owner && `**AE/CSM** ${t.owner}`].filter(Boolean).join(" · "),
     t.url && `[Open the request](${t.url})`].filter(Boolean).join("\n\n");
   const task: Task = { id, title: `CE: ${t.title}`, desc: mdToHtml(desc), done: false, due: addDays(0), pri: 2, projId: null, initId: null,
-    accountId: t.accountId ?? null, tags: t.source === "ce-request" ? ["ce-request"] : undefined, tickets: [t.id], created: Date.now() };
+    accountId: t.accountId ?? null, tags: t.source === "ce-request" ? ["ce-request"] : undefined, tickets: [t.id], created: Date.now(), origin: "manual" };
   upd((s) => ({ ...s, tasks: [...s.tasks, task] }), "Task from ticket");
   open?.(id);
 }
@@ -197,7 +199,9 @@ export function TicketDetail({ x, S, upd, patch }: { x: Ticket; S: State; upd: U
           )}
           <button type="button" className="tbtn" onClick={() => makeTask(upd, x, inspect.task)}><Plus size={14} />{tasks.length ? "Another task" : "Make a task"}</button>
         </section>
+        <LinkedDocs S={S} upd={upd} type="ticket" id={x.id} />
         <section className="section"><TicketBody x={x} S={S} upd={upd} /></section>
+        <ClaudeContext key={x.id} type="ticket" id={x.id} />
       </div>
     </aside>
   );

@@ -4,7 +4,8 @@ import { ArrowUpRight, Briefcase, Building, Calendar, Hash, ListTodo, Mail, Tick
 import { Checkbox, IconButton } from "./ui";
 import { Avatar, PersonPanel } from "./People";
 import { InspectNav, useInspect } from "./inspect";
-import NotesSection from "./Notes";
+import LinkedDocs from "./LinkedDocs";
+import ClaudeContext from "./ClaudeContext";
 import { dialog } from "./Feedback";
 import { dateLabel, sortTasks, ticketPhase, TICKET_PHASES, type Person, type State, type Task, type Ticket } from "@/lib/model";
 
@@ -25,9 +26,10 @@ export function personFor(S: State, name?: string, slack?: { workspace: string; 
 type Props = {
   p: Person; S: State; update: (x: Partial<Person>) => void; remove: () => void; openPage: () => void;
   patch: (id: string, x: Partial<Task>) => void;
+  upd: (fn: (s: State) => State, label?: string | false) => void;
 };
 
-export default function PersonDetail({ p, S, update, remove, openPage, patch }: Props) {
+export default function PersonDetail({ p, S, update, remove, openPage, patch, upd }: Props) {
   const inspect = useInspect();
   const today = new Date().toISOString().slice(0, 10);
   const tasks = sortTasks(S.tasks.filter((t) => t.people?.includes(p.id)), "next", "asc");
@@ -91,7 +93,8 @@ export default function PersonDetail({ p, S, update, remove, openPage, patch }: 
           ) : <p className="muted pd-empty">No open tasks with {p.name.split(" ")[0]}.</p>}
         </section>
 
-        <NotesSection S={S} by={{ personId: p.id }} />
+        <LinkedDocs S={S} upd={upd} type="person" id={p.id} />
+        <ClaudeContext key={p.id} type="person" id={p.id} />
 
         {tickets.length > 0 && (
           <section className="section">

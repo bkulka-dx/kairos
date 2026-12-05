@@ -1,7 +1,9 @@
 "use client";
 // DX integration UI: per-account DX panel (Staff Tools link + read-only CLI data), setup card, and the Staff Tools capture dialog.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Activity, Bookmark, ExternalLink, Info, KeyRound, Plus, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, TriangleAlert, Unplug, X } from "lucide-react";
+import { Activity, Bookmark, ExternalLink, Info, KeyRound, Plus, RefreshCw, ShieldCheck, Sparkles, TrendingDown, TrendingUp, TriangleAlert, Unplug, X } from "lucide-react";
+import { ctxItem, useAsk } from "./ask";
+import { DxProposal, type DxProposalView } from "./DxProposalCard";
 import { HealthPill } from "./Accounts";
 import { HEALTH, type Account, type State } from "@/lib/model";
 import { dialog } from "./Feedback";
@@ -100,6 +102,9 @@ export function DxPanel({ acct, update, addTask }: { acct: Account; update: (p: 
     if (id !== (acct.dx?.staffId ?? "")) update({ dx: { ...acct.dx, staffId: id || undefined } });
   };
   const taskFrom = (s: DxSignal) => addTask({ title: `${acct.name}: ${s.text}`, desc: linkHtml(staff, "Open in Staff Tools"), accountId: acct.id });
+  const ask = useAsk();
+  const viaStaff = !connected && !!st?.staff?.connected && !!st.staff.target && !!(acct.dx?.staffId || acct.dx?.accountId);
+  const askDx = () => ask?.(ctxItem.account(acct), `What does DX show for ${acct.name}? Check the latest snapshot (DXI, drivers, participation), which teams are struggling, and failing scorecard checks, then tell me what needs attention.`, { fresh: true });
 
   return (
     <section className="acct-card dx-card">
@@ -107,6 +112,7 @@ export function DxPanel({ acct, update, addTask }: { acct: Account; update: (p: 
         <h3><Activity size={15} />DX</h3>
         {connected && <span className="dx-verified" title="Verified with dx auth whoami"><ShieldCheck size={13} />{acct.dx?.accountName}</span>}
         <span className="dx-actions">
+          {ask && (connected || viaStaff) && <button type="button" className="tbtn" onClick={askDx} title="Ask benbot to dig into this account's DX data"><Sparkles size={13} />Ask benbot</button>}
           {staff && <a className="tbtn" href={staff} target="_blank" rel="noreferrer"><ExternalLink size={13} />Staff Tools</a>}
           {connected && x && <a className="tbtn" href={x.webUrl} target="_blank" rel="noreferrer"><ExternalLink size={13} />DX</a>}
           {connected && <button type="button" className="tbtn" onClick={refresh} disabled={busy} title="Refresh from DX">
@@ -126,20 +132,21 @@ export function DxPanel({ acct, update, addTask }: { acct: Account; update: (p: 
             : !st.keychain ? <span className="muted">Token storage uses the macOS Keychain; this server isn&apos;t on macOS.</span>
             : !st.cli.ok ? <span className="warn">{st.cli.error} <code>npm install -g @get-dx/cli</code></span>
             : connected ? <span className="dx-row">
-                <span className="muted">Read-only · {acct.dx?.tokenType || "token"} · connected {acct.dx?.connectedAt ? date(new Date(acct.dx.connectedAt).toISOString()) : ""}</span>
+                <span className="muted">{acct.dx?.tokenType || "token"} · changes only after your approval · connected {acct.dx?.connectedAt ? date(new Date(acct.dx.connectedAt).toISOString()) : ""}</span>
                 <button type="button" className="tbtn danger" onClick={disconnect} disabled={busy}><Unplug size={13} />Disconnect</button>
               </span>
             : isConnected(acct) && !x?.token ? <span className="dx-row"><span className="warn">Linked to {acct.dx?.accountName}, but no token in this Mac&apos;s Keychain.</span>
                 <button type="button" className="tbtn" onClick={() => setForm(true)}><KeyRound size={13} />Add token</button></span>
-            : !form ? <button type="button" className="tbtn" onClick={() => setForm(true)}><KeyRound size={13} />Connect DX token</button>
+            : !form ? <span className="dx-row">{viaStaff && <span className="muted">Readable through the staff token ·</span>}<button type="button" className="tbtn" onClick={() => setForm(true)}><KeyRound size={13} />Connect DX token</button></span>
             : null}
         </div>
       </div>
 
       {form && !pending && (
         <form className="dx-connect" onSubmit={check}>
-          <p className="muted">Paste this customer&apos;s <b>organization token</b> (DX → Admin → Organization tokens). Use read scopes only:
-            <code>snapshots:read</code> <code>datacloud:query</code> <code>studio:reports:read</code>. It&apos;s stored in the macOS Keychain, not in Tasks&apos; data.</p>
+          <p className="muted">Paste this customer&apos;s <b>organization token</b> (DX → Admin → Organization tokens). Read scopes cover benbot&apos;s analysis
+            (<code>snapshots:read</code> <code>datacloud:query</code> <code>studio:reports:read</code> <code>catalog:read</code> <code>scorecards:read</code>); add write scopes only if
+            you want to apply changes benbot proposes, each of which you approve first. It&apos;s stored in the macOS Keychain, not in Tasks&apos; data.</p>
           <input className="text-input" type="password" autoComplete="off" spellCheck={false} placeholder="DX organization token" value={token}
             onChange={(e) => setToken(e.target.value)} aria-label="DX token" autoFocus />
           <details>
@@ -169,6 +176,7 @@ export function DxPanel({ acct, update, addTask }: { acct: Account; update: (p: 
       {connected && x?.error && (!sum || (x.errorAt ?? 0) > sum.at) && <p className="dx-error"><TriangleAlert size={13} />{x.error}</p>}
       {connected && !sum && !x?.error && <p className="muted">{busy ? "Fetching DX data…" : "No DX data yet."}</p>}
       {sum && <DxSummaryView sum={sum} signals={x?.signals ?? []} hint={x?.hint ?? null} onTask={taskFrom} applyHint={(h) => update({ health: h })} />}
+      {(connected || viaStaff) && <DxChanges accountId={acct.id} />}
     </section>
   );
 }
@@ -233,6 +241,82 @@ function DxSummaryView({ sum, signals, hint, onTask, applyHint }: {
   );
 }
 
+// ---------- staged changes (lib/dx/proposals.ts) ----------
+function DxChanges({ accountId }: { accountId: string }) {
+  const [list, setList] = useState<DxProposalView[] | null>(null);
+  const [all, setAll] = useState(false);
+  const load = useCallback(() => {
+    fetch(`/api/dx?proposals=1&accountId=${encodeURIComponent(accountId)}`, { cache: "no-store" }).then((r) => r.json()).then((j) => Array.isArray(j) && setList(j)).catch(() => {});
+  }, [accountId]);
+  useEffect(() => { load(); const iv = setInterval(() => document.visibilityState === "visible" && load(), 30_000); return () => clearInterval(iv); }, [load]);
+  if (!list?.length) return null;
+  const pending = list.filter((p) => p.status === "pending"), rest = list.filter((p) => p.status !== "pending");
+  return (
+    <div className="section dx-changes bb-scope">
+      <h3>DX changes<span className="count">{pending.length ? `${pending.length} waiting` : ""}</span>
+        {rest.length > 0 && <button type="button" className="tbtn" onClick={() => setAll(!all)}>{all ? "Hide history" : `History (${rest.length})`}</button>}</h3>
+      {pending.map((p) => <DxProposal key={p.id} id={p.id} onDecided={load} />)}
+      {all && rest.slice(0, 20).map((p) => <DxProposal key={p.id} id={p.id} />)}
+    </div>
+  );
+}
+
+// ---------- staff token (lib/dx/staff.ts) ----------
+function StaffToken({ st, reload }: { st: DxStatus; reload: () => void }) {
+  const [form, setForm] = useState(false);
+  const [token, setToken] = useState("");
+  const [apiBase, setApiBase] = useState("");
+  const [pending, setPending] = useState<{ id: string; name: string; tokenType?: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const staff = st.staff;
+  const act = async (fn: () => Promise<unknown>) => { setBusy(true); setMsg(""); try { await fn(); } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); reload(); } };
+  const reset = () => { setForm(false); setToken(""); setPending(null); };
+  if (!staff) return null;
+  return (
+    <div className="dx-staff">
+      <span className="dx-row"><b>Staff token</b>
+        {staff.connected ? <><span className="dx-verified"><ShieldCheck size={13} />{staff.who?.name}</span>
+          <span className="muted">· {staff.target ? <>targets accounts via <code>{staff.target}</code></> : staff.targetError ? <span className="warn">{staff.targetError}</span> : <span className="warn">set DX_STAFF_TARGET to reach customer accounts</span>}
+            {" · "}writes {staff.writes ? "allowed (approved only)" : "off"}</span>
+          <button type="button" className="tbtn danger" disabled={busy} onClick={async () => {
+            if (await dialog.confirm("Remove the staff token?", { body: "This removes it from this Mac's Keychain. It does not revoke it in DX.", okLabel: "Remove", danger: true })) act(() => dxPost({ action: "staff-disconnect" }));
+          }}><Unplug size={13} />Disconnect</button></>
+          : !form && <button type="button" className="tbtn" onClick={() => setForm(true)}><KeyRound size={13} />Connect staff token</button>}
+      </span>
+      {form && !pending && (
+        <form className="dx-connect" onSubmit={(e) => { e.preventDefault(); act(async () => setPending((await dxPost({ action: "staff-connect", token, apiBase })).who)); }}>
+          <p className="muted">A staff-scoped DX token lets benbot read DX for accounts without their own org token (the Staff Tools adapter). Stored in the macOS Keychain only.</p>
+          <input className="text-input" type="password" autoComplete="off" spellCheck={false} placeholder="DX staff token" value={token} onChange={(e) => setToken(e.target.value)} aria-label="DX staff token" autoFocus />
+          <input className="text-input" placeholder="API base (optional)" value={apiBase} onChange={(e) => setApiBase(e.target.value)} aria-label="API base URL" />
+          <span className="dx-row"><button className="btn-primary" disabled={busy || token.trim().length < 8}>{busy ? "Checking…" : "Check token"}</button>
+            <button type="button" className="tbtn" onClick={reset}>Cancel</button></span>
+        </form>
+      )}
+      {pending && (
+        <div className="dx-confirm">
+          <p>This token is <b>{pending.name}</b> <code>{pending.id}</code>{pending.tokenType && <span className="muted"> · {pending.tokenType}</span>}. Save it as the staff token?</p>
+          <span className="dx-row"><button type="button" className="btn-primary" disabled={busy} onClick={() => act(async () => { await dxPost({ action: "staff-connect", token, apiBase, confirm: { id: pending.id, name: pending.name } }); reset(); })}>Yes, connect</button>
+            <button type="button" className="tbtn" onClick={reset}>Cancel</button></span>
+        </div>
+      )}
+      {msg && <p className="dx-error"><TriangleAlert size={13} />{msg}</p>}
+    </div>
+  );
+}
+
+function DxAudit() {
+  const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
+  return (
+    <details className="dx-audit" onToggle={(e) => (e.target as HTMLDetailsElement).open && !rows && fetch("/api/dx?audit=1").then((r) => r.json()).then(setRows).catch(() => setRows([]))}>
+      <summary className="muted">DX change log</summary>
+      {!rows ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">No DX changes proposed yet.</p> : (
+        <ul>{rows.slice(0, 60).map((r, i) => <li key={i} className="muted"><code>{String(r.at ?? "").slice(0, 16).replace("T", " ")}</code> {String(r.event)} · {String(r.account ?? "")} · <code>dx {String(r.command ?? "")}{r.arg ? ` ${r.arg}` : ""}</code>{r.error ? ` — ${r.error}` : ""}</li>)}</ul>
+      )}
+    </details>
+  );
+}
+
 // ---------- setup card (Accounts page) ----------
 export function DxSetup({ S }: { S: State }) {
   const { st, err, reload } = useDx();
@@ -269,8 +353,10 @@ export function DxSetup({ S }: { S: State }) {
           {" · "}Keychain {st.keychain ? "ready" : <span className="warn">unavailable</span>}
           {" · "}cache {st.cacheHours}h{" · "}Slack digest {st.inDigest ? "includes DX" : "excludes DX"}
         </>}
-        <br />Drag <b>Send to Tasks</b> to your bookmarks bar, then click it on any Staff Tools page to create a task or link the page to an account.
+        <br />Drag <b>Send to Tasks</b> to your bookmarks bar, then click it on any Staff Tools page to create a task, link the page to an account, or ask benbot about it.
       </p>
+      {st && <StaffToken st={st} reload={reload} />}
+      <DxAudit />
     </section>
   );
 }
@@ -298,6 +384,15 @@ export function DxCapture({ S, data, close, addTask, updAccount, openAccount }: 
 
   const link = () => { if (acct && staffId) updAccount(acct.id, { dx: { ...acct.dx, staffId } }); };
   const done = () => { close(); if (acct) openAccount(acct.id); };
+  const ask = useAsk();
+  // What part of Staff Tools this is: the path after the account id (e.g. "snapshots/abc123"), for benbot's prompt.
+  const page = (() => { try { const u = new URL(data.u); const i = staffId ? u.pathname.indexOf(encodeURIComponent(staffId)) : -1; return i >= 0 ? u.pathname.slice(i + encodeURIComponent(staffId!).length).replace(/^\/+|\/+$/g, "") : ""; } catch { return ""; } })();
+  const askAbout = () => {
+    if (!acct || !ask) return;
+    if (staffId && !acct.dx?.staffId) link();
+    close();
+    ask(ctxItem.account(acct), `I'm looking at ${acct.name} in Staff Tools${page ? ` (${page.split("/").slice(0, 2).join(" ")})` : ""}: ${safeUrl ?? ""}. Pull what DX shows for this account${page ? " about this page's topic" : ""} and tell me what needs attention.`, { fresh: true });
+  };
 
   return (
     <div className="dx-modal" role="dialog" aria-modal="true" aria-label="From Staff Tools">
@@ -319,6 +414,7 @@ export function DxCapture({ S, data, close, addTask, updAccount, openAccount }: 
           : <>No Staff Tools id found in this URL (template <code>{tpl}</code>).</>}</p>
         <div className="acct-actions">
           {acct && staffId && acct.dx?.staffId !== staffId && <button type="button" className="tbtn" onClick={() => { link(); done(); }}>Link page to {acct.name}</button>}
+          {acct && ask && <button type="button" className="tbtn" onClick={askAbout}><Sparkles size={13} />Ask benbot</button>}
           <button type="button" className="btn-primary" disabled={!title.trim()} onClick={() => {
             if (acct && staffId && !acct.dx?.staffId) link();
             addTask({ title: title.trim(), desc: linkHtml(safeUrl, "Open in Staff Tools"), accountId: acct?.id ?? null });

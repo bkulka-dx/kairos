@@ -145,10 +145,11 @@ export function deleteTag(s: State, tag: string): State {
 export function acceptSuggestion(s: State, id: string, edits: Partial<Pick<Task, "title" | "due" | "pri" | "projId" | "loe">> = {}, out?: { taskId?: string }, moves: { id: string; due: string }[] = []): State {
   const g = s.suggestions?.find((x) => x.id === id);
   if (!g || g.status !== "pending") return s;
-  const link = g.url ? `<p><a href="${g.url.replace(/"/g, "%22")}">${g.source === "notes" ? "Open the note in Confluence" : "Open the email in Gmail"}</a></p>` : "";
+  const link = g.url ? `<p><a href="${g.url.replace(/"/g, "%22")}">${g.source === "notes" ? "Open the note in Confluence" : g.source === "dx" ? "Open in Staff Tools" : "Open the email in Gmail"}</a></p>` : "";
   const task: Task = {
     id: uid(), title: edits.title?.trim() || g.title, desc: g.desc + link, done: false, due: edits.due !== undefined ? edits.due : g.due,
     pri: edits.pri ?? g.pri, projId: edits.projId ?? null, initId: null, created: Date.now(), accountId: g.accountId ?? null,
+    origin: g.source === "notes" ? "ghost-notes" : g.source === "dx" ? "ghost-dx" : "ghost-gmail",
     ...(g.people?.length && { people: g.people }), ...(g.tags?.length && { tags: g.tags }),
     ...((edits.loe ?? g.loe) && { loe: edits.loe ?? g.loe }),
   };

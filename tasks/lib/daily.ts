@@ -1,12 +1,13 @@
 // The daily sync (server only): the app's one scheduled calibration run.
 //
 // Every day at DAILY_SYNC_TIME (06:00; catches up if the app starts later) the app runs the /daily-sync skill headlessly through
-// this machine's Claude Code login. That skill runs /slack-sync (CE tickets, then the people on them), /google-sync
-// (meetings and email) and /notes-sync (Confluence notes). The skills are the one definition of what a sync does, so the 06:00 run and a manual /daily-sync behave the same.
+// this machine's Claude Code login. That skill runs /slack-sync (CE tickets, the people on them, synced docs from Slack canvases and
+// files), /google-sync (meetings, email, and /docs-sync + /sheets-sync for synced docs from Google) and /confluence-sync (/notes-sync,
+// then synced docs from Confluence pages; lib/docSync.ts). The skills are the one definition of what a sync does, so the 06:00 run and a manual /daily-sync behave the same.
 //
 // The run is unattended, so every tool call is checked against an allowlist in a PreToolUse hook. Hooks run even when the user's
-// own permission rules would auto-allow a call. The allowlist is the `allowed-tools` frontmatter of the three skills, plus:
-//   - Skill, for those three skills only
+// own permission rules would auto-allow a call. The allowlist is the `allowed-tools` frontmatter of the skills in SKILLS, plus:
+//   - Skill, for those skills only
 //   - Bash, for the two exact curl shapes the skills use: the Gravatar photo check and the local /api fallbacks
 // Anything else is denied.
 //
@@ -17,7 +18,10 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { query, type CanUseTool, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
-import { explain } from "benbot/server";
+import { explain, trackQuery } from "benbot/server";
+import { currentAi } from "./aiContext";
+import { refreshAllOverviews } from "./accountOverview";
+import { aiRun } from "./aiUsageStore";
 import { heldPrompt, waitForServers } from "./agentWait";
 import { addDays } from "./model";
 import { runSync as runGoogleSync } from "./gcal";
@@ -44,7 +48,7 @@ export async function dailyStatus() {
   const c = cfg();
   const running = !!g.__dailyRunning && !g.__dailyStatusOnly;
   return {
-    enabled: c.enabled, time: c.time, model: c.model, skill: "/daily-sync (runs /slack-sync, /google-sync, then /notes-sync)", running,
+    enabled: c.enabled, time: c.time, model: c.model, skill: "/daily-sync (runs /slack-sync, /google-sync, then /confluence-sync)", running,
     // Manual runs from the Sync button: which one is running, and how the last one went.
     sync: { running: g.__syncRunning ?? (running ? ("all" as const) : undefined), last: g.__syncLast },
     ...(await readMeta()),
@@ -52,7 +56,7 @@ export async function dailyStatus() {
 }
 
 // ---------- the allowlist ----------
-const SKILLS = ["daily-sync", "slack-sync", "google-sync", "notes-sync"];
+const SKILLS = ["daily-sync", "slack-sync", "google-sync", "confluence-sync", "notes-sync", "docs-sync", "sheets-sync"];
 const SKILL_DIR = path.join(process.cwd(), ".claude", "skills");
 const BASH = [
   // /slack-sync's profile-photo check
@@ -85,8 +89,9 @@ function check(names: Set<string>, tool: string, input: Record<string, unknown>)
  */
 export async function runDaily(args = "", skill: "daily-sync" | "slack-sync" = "daily-sync"): Promise<DailyResult> {
   if (g.__dailyRunning) return g.__dailyRunning;
-  const run = (async () => {
+  const run = aiRun(skill, "daily-sync", async () => {
     const c = cfg();
+    const aiRunId = currentAi()?.run ?? "";
     const denied: string[] = [];
     const logged = !args && skill === "daily-sync"; // only a full, real run is the day's run
     try {
@@ -115,10 +120,12 @@ export async function runDaily(args = "", skill: "daily-sync" | "slack-sync" = "
           // "user" loads the claude.ai connectors (the people sync needs Slack and Atlassian); "project" loads the skills.
           // The tasks server is named explicitly so this doesn't depend on .mcp.json being approved.
           settingSources: ["user", "project"], tools: ["Skill", "ToolSearch", "Bash"], strictMcpConfig: false,
-          mcpServers: { tasks: { type: "http", url: `http://127.0.0.1:${process.env.PORT || "3000"}/api/mcp` } },
+          // x-ai-run ties the tools' task changes to this run in the usage log (lib/aiUsageStore.ts).
+          mcpServers: { tasks: { type: "http", url: `http://127.0.0.1:${process.env.PORT || "3000"}/api/mcp`, headers: { "x-ai-run": aiRunId, "x-ai-origin": "daily-sync" } } },
           hooks: { PreToolUse: [{ hooks: [guard] }] }, canUseTool, permissionMode: "default", env,
         },
       });
+      trackQuery(skill, q, { model: c.model });
       waitForServers(q, [/^tasks$/], [/slack/i, /atlassian/i]).catch(explain)
         .then((err) => { if (err) { connectErr = err; q.close(); } }).finally(held.release);
 
@@ -136,7 +143,15 @@ export async function runDaily(args = "", skill: "daily-sync" | "slack-sync" = "
       } catch (e) { if (!connectErr) throw e; }
       if (connectErr) throw new Error(`Couldn't start the daily sync: ${connectErr} Is the app's MCP server reachable at /api/mcp?`);
       if (!out) throw new Error("Claude ended without a report");
-      if (logged) await writeMeta({ lastRun: addDays(0), last: out });
+      if (logged) {
+        // Account overviews last, so they see everything the sync brought in: new accounts get one from Opus, the rest are
+        // updated by Haiku/Sonnet from what changed (lib/accountOverview.ts). A failure here doesn't fail the sync.
+        const ov = await refreshAllOverviews().catch((e) => ({ results: [], errors: [{ account: "all", error: explain(e) }] }));
+        const made = ov.results.filter((r) => r.changed);
+        out.report += `\n\n**Account overviews:** ${made.length ? made.map((r) => `${r.account} (${r.model}: ${r.note})`).join("; ") : "no changes"}`
+          + (ov.errors.length ? ` · failed: ${ov.errors.map((x) => `${x.account} (${x.error})`).join("; ")}` : "");
+        await writeMeta({ lastRun: addDays(0), last: out });
+      }
       console.log(`[${skill}] done${args ? ` (${args})` : ""} · ${out.turns ?? "?"} turns · $${(out.costUsd ?? 0).toFixed(2)}${out.denied ? ` · denied: ${out.denied.join(", ")}` : ""}`);
       return out;
     } catch (e) {
@@ -146,7 +161,7 @@ export async function runDaily(args = "", skill: "daily-sync" | "slack-sync" = "
     } finally {
       g.__dailyRunning = undefined;
     }
-  })();
+  });
   g.__dailyRunning = run;
   markStart("daily");
   g.__dailyStatusOnly = !!args;

@@ -1,9 +1,10 @@
 // Data model, migrations, quick-add parsing, and the filter → sort → group pipeline.
 import type { AugmentLevel } from "benbot";
 import type { DxLink } from "./dxShared";
-// Notes mirrored from Confluence: the types live in the `notes` package (../notes), re-exported here.
-import { NOTE_KINDS, notesFor as notesIn, type Note, type NoteKind, type NotesBy } from "notes";
-export { NOTE_KINDS, type Note, type NoteKind };
+// Docs (lib/docs.ts): the library of documents, Confluence notes among them. Note and synced-doc types live in the `notes` package.
+import { NOTE_KINDS, type Note, type NoteKind, type NoteQuestion, type SyncedNote } from "notes";
+import { noteToDoc, type Doc } from "./docs";
+export { NOTE_KINDS, type Doc, type Note, type NoteKind, type NoteQuestion, type SyncedNote };
 
 export type Initiative = { id: string; name: string };
 export type Project = {
@@ -56,6 +57,7 @@ export type Task = {
   rules?: string[]; // ids of the rules applied to this task (lib/rules.ts), so each applies once
   fromRule?: string; // set on a subtask a rule added
   loe?: Loe; // level of effort (t-shirt size) for capacity planning; see LOE below and lib/capacity.ts. Meetings use their calendar time instead.
+  origin?: TaskOrigin; // who created it (set on create; inferred for older tasks, see lib/aiUsage.ts originOf)
 };
 
 // ---- level of effort (LOE) ----
@@ -66,6 +68,8 @@ export type Task = {
  */
 export const LOE_SIZES = ["xs", "s", "m", "l", "xl", "epic"] as const;
 export type Loe = (typeof LOE_SIZES)[number];
+/** Who created a task, for the AI usage tab: by hand, or which AI feature or sync. */
+export type TaskOrigin = "manual" | "claude" | "benbot" | "mcp" | "daily-sync" | "ce-import" | "ghost-gmail" | "ghost-notes" | "ghost-dx" | "gcal" | "rule";
 export const LOE: Record<Loe, { label: string; max: number; plan: number; range: string }> = {
   xs: { label: "XS", max: 5, plan: 0, range: "under 5 min, trivial" },
   s: { label: "S", max: 30, plan: 30, range: "under 30 min" },
@@ -149,6 +153,7 @@ export type Ticket = {
   openedOn?: string | null; // YYYY-MM-DD
   notes?: string; // your own notes, in Markdown
   loe?: Loe; // estimated effort for the ask (CE import), copied to the task it creates
+  origin?: TaskOrigin; // who created it (set on create)
   created: number; updated: number; lastSeen?: string; closedAt?: number;
 };
 export type TicketPhase = "unassigned" | "assigned" | "waiting" | "done";
@@ -163,7 +168,7 @@ export const TICKET_SOURCES: Record<TicketSource, string> = { "ce-request": "CE 
  * Decided suggestions are kept so the same thread isn't proposed again. See lib/gmail.ts.
  */
 export type Suggestion = {
-  id: string; source: "gmail" | "notes"; // notes: an action item in a Confluence note (lib/notes.ts)
+  id: string; source: "gmail" | "notes" | "dx"; // notes: an action item in a Confluence note (lib/notes.ts); dx: a DX signal (lib/dx.ts syncDx)
   key: string; // stable external id, e.g. "gmail:<threadId>" or "notes:<pageId>:<item>"; de-duplicates across runs
   status: "pending" | "accepted" | "declined";
   title: string; desc: string; // desc: editor HTML
@@ -177,7 +182,9 @@ export type Suggestion = {
 /** Workspace preferences stored with the data, so the app, MCP tools and benbot agree. */
 export type Prefs = { dayHours?: number }; // dayHours: work hours in a day before meetings (default DAY_HOURS)
 /** `rev` is bumped by the server on every write; clients send it back to detect conflicts. */
-export type State = { version: 2; rev?: number; nextNum?: number; tasks: Task[]; projects: Project[]; accounts: Account[]; people: Person[]; tickets: Ticket[]; suggestions?: Suggestion[]; rules?: Rule[]; notes?: Note[]; prefs?: Prefs;
+export type State = { version: 2; rev?: number; nextNum?: number; tasks: Task[]; projects: Project[]; accounts: Account[]; people: Person[]; tickets: Ticket[]; suggestions?: Suggestion[]; rules?: Rule[]; docs?: Doc[]; synced?: SyncedNote[];
+  /** Before Docs: the mirrored Confluence notes. migrate() turns them into docs and drops this. */
+  notes?: Note[]; questions?: NoteQuestion[]; prefs?: Prefs;
   /** Calendar event ids of meetings marked Cancelled (task deleted), so the Google Calendar sync doesn't re-create them (lib/gcal.ts). */
   cancelledMeetings?: string[] };
 
@@ -192,7 +199,8 @@ export type SortKey = "next" | "due" | "pri" | "title" | "created";
 export type GroupKey = "none" | "project" | "account" | "due" | "pri";
 export type DueFilter = "any" | "overdue" | "today" | "week" | "nodate";
 export type Display = { sort: SortKey; dir: "asc" | "desc"; group: GroupKey; pri: number[]; due: DueFilter; showDone: boolean; tags?: string[] };
-export type Group = { key: string; label: string; color?: string; init?: boolean; kind?: "meetings"; tone?: "danger"; tasks: Task[]; children?: Group[] };
+/** `drop`: the fields a task takes when dragged into the group (see dropPatch); groups without one aren't drop targets. */
+export type Group = { key: string; label: string; color?: string; init?: boolean; kind?: "meetings"; tone?: "danger"; tasks: Task[]; children?: Group[]; drop?: Partial<Task> };
 
 // Atlassian Design System accent colors (bold, dark-mode values read well in both themes)
 // Ordered so neighbours stay distinguishable (validated: normal-vision ΔE ≥ 15 between adjacent slots).
@@ -234,8 +242,10 @@ export const plain = (html: string) =>
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function migrate(d: any): State {
   if (!d || !Array.isArray(d.tasks)) throw new Error("Invalid data");
-  if (d.version === 2)
-    return { ...d, accounts: d.accounts ?? [], people: d.people ?? [], tickets: d.tickets ?? [], suggestions: d.suggestions ?? [], rules: d.rules ?? [], notes: d.notes ?? [], projects: d.projects.map((p: Project) => ({ ...p, color: recolor(p.color) })) } as State;
+  if (d.version === 2) {
+    const { notes, ...rest } = d;
+    return { ...rest, accounts: d.accounts ?? [], people: d.people ?? [], tickets: d.tickets ?? [], suggestions: d.suggestions ?? [], rules: d.rules ?? [], docs: migrateDocs(d.docs, notes), synced: d.synced ?? [], questions: d.questions ?? [], projects: d.projects.map((p: Project) => ({ ...p, color: recolor(p.color) })) } as State;
+  }
   const projects: Project[] = (d.projects || []).map((p: unknown, i: number) =>
     typeof p === "string" ? { id: uid(), name: p, color: COLORS[i % COLORS.length], initiatives: [] } : p);
   const byName = new Map(projects.map((p) => [p.name.toLowerCase(), p.id]));
@@ -244,7 +254,19 @@ export function migrate(d: any): State {
     desc: "", initId: null, ...t,
     projId: t.projId ?? (proj ? byName.get(String(proj).toLowerCase()) ?? null : null),
   }));
-  return { version: 2, tasks, projects, accounts: [], people: [], tickets: [], suggestions: [], rules: [], notes: [] };
+  return { version: 2, tasks, projects, accounts: [], people: [], tickets: [], suggestions: [], rules: [], docs: [] };
+}
+/**
+ * Notes → Docs: each mirrored note becomes a doc with the same id, its account, people and meeting as auto links. Notes already
+ * in `docs` (same page) are left alone, so this is safe to run on every load, and on a state from a tab opened before Docs.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function migrateDocs(docs: any, notes: any): Doc[] {
+  const out: Doc[] = Array.isArray(docs) ? docs.map((x: Doc) => ({ ...x, links: x.links ?? [] })) : [];
+  if (!Array.isArray(notes) || !notes.length) return out;
+  const have = new Set(out.flatMap((x) => [x.id, `${x.app}:${x.ref}`]));
+  for (const n of notes as Note[]) if (n?.pageId && !have.has(n.id) && !have.has(`confluence:${n.pageId}`)) out.push(noteToDoc(n));
+  return out;
 }
 
 // ---- quick add: "Title tomorrow p1 #Project /Initiative" ----
@@ -417,12 +439,12 @@ export const merge = (base: State, local: State, remote: State): State => ({
   tickets: mergeList(base.tickets ?? [], local.tickets ?? [], remote.tickets ?? []),
   suggestions: mergeList(base.suggestions ?? [], local.suggestions ?? [], remote.suggestions ?? []),
   rules: mergeList(base.rules ?? [], local.rules ?? [], remote.rules ?? []),
-  notes: mergeList(base.notes ?? [], local.notes ?? [], remote.notes ?? []),
+  docs: mergeList(base.docs ?? [], local.docs ?? [], remote.docs ?? []),
+  synced: mergeList(base.synced ?? [], local.synced ?? [], remote.synced ?? []),
+  questions: mergeList(base.questions ?? [], local.questions ?? [], remote.questions ?? []),
   prefs: local.prefs !== base.prefs ? local.prefs : remote.prefs,
 });
 
-/** Notes linked to a task (its meeting notes), an account or a person; newest first. */
-export const notesFor = (S: State, by: NotesBy): Note[] => notesIn(S.notes, by);
 
 export const daysUntil = (d: string) => Math.round((+new Date(d + "T00:00") - +new Date(addDays(0) + "T00:00")) / 864e5);
 export const money = (n?: number | null) =>
@@ -430,7 +452,7 @@ export const money = (n?: number | null) =>
 
 // ---- views ----
 /** Accent color per built-in view (sidebar tiles + page header). */
-export const VIEW_COLORS: Record<string, string> = { inbox: "#579dff", today: "#4bce97", upcoming: "#9f8fef", all: "#fea362", accounts: "#6cc3e0", people: "#e774bb", org: "#579dff", tags: "#9f8fef", settings: "#8590a2", tickets: "#f87168", rules: "#94c748" };
+export const VIEW_COLORS: Record<string, string> = { inbox: "#579dff", today: "#4bce97", upcoming: "#9f8fef", all: "#fea362", accounts: "#6cc3e0", people: "#e774bb", org: "#579dff", tags: "#9f8fef", settings: "#8590a2", tickets: "#f87168", rules: "#94c748", docs: "#f5cd47" };
 export const BUILTIN_VIEWS = ["inbox", "today", "upcoming", "all"] as const;
 export function inView(t: Task, v: string, today: string) {
   // Subtasks live under their parent, except dated ones also surface in Today/Upcoming.
@@ -482,20 +504,26 @@ export function sortTasks(ts: Task[], key: SortKey, dir: "asc" | "desc") {
     m * CMP[key](a, b) || CMP.pri(a, b) || CMP.due(a, b) || CMP.created(a, b));
 }
 
-export function groupTasks(ts: Task[], g: GroupKey, S: State, view: string, today: string): Group[] {
+/**
+ * Splits tasks into the list's groups. `keepEmpty` (while a task is being dragged) also returns empty groups that are
+ * useful drop targets: every priority, project, initiative and account, and Today, Tomorrow and No date.
+ */
+export function groupTasks(ts: Task[], g: GroupKey, S: State, view: string, today: string, keepEmpty = false): Group[] {
+  const keep = (x: Group) => keepEmpty || x.tasks.length > 0 || !!x.children?.length;
   if (g === "account") {
     const known = new Set(S.accounts.map((a) => a.id));
     return [
-      ...S.accounts.map((a) => ({ key: a.id, label: a.name, color: a.color, tasks: ts.filter((t) => t.accountId === a.id) })),
-      { key: "noacct", label: "No account", tasks: ts.filter((t) => !t.accountId || !known.has(t.accountId)) },
-    ].filter((x) => x.tasks.length);
+      ...S.accounts.map((a) => ({ key: a.id, label: a.name, color: a.color, drop: { accountId: a.id }, tasks: ts.filter((t) => t.accountId === a.id) })),
+      { key: "noacct", label: "No account", drop: { accountId: null }, tasks: ts.filter((t) => !t.accountId || !known.has(t.accountId)) },
+    ].filter(keep);
   }
   if (g === "pri")
-    return [1, 2, 3, 4].map((p) => ({ key: "p" + p, label: `Priority ${p}`, tasks: ts.filter((t) => t.pri === p) })).filter((x) => x.tasks.length);
+    return [1, 2, 3, 4].map((p) => ({ key: "p" + p, label: `Priority ${p}`, drop: { pri: p }, tasks: ts.filter((t) => t.pri === p) })).filter(keep);
 
   if (g === "due") {
     // One group per day (overdue first, undated last). Within a day: to-dos, then that day's meetings by start time, then priority.
     const byKey = new Map<string, Task[]>();
+    if (keepEmpty) for (const k of [today, addDaysFrom(today, 1), "nodate"]) byKey.set(k, []);
     for (const t of ts) {
       const k = !t.due ? "nodate" : t.due < today ? (t.done ? today : "overdue") : t.due;
       byKey.set(k, [...(byKey.get(k) ?? []), t]);
@@ -506,7 +534,7 @@ export function groupTasks(ts: Task[], g: GroupKey, S: State, view: string, toda
       const label = k === "overdue" ? "Overdue" : k === "nodate" ? "No date" : dateLabel(k);
       const meetings = list.filter(isMeeting).sort(byTimeThenPri);
       return {
-        key: k, label, ...(k === "overdue" && { tone: "danger" as const }),
+        key: k, label, ...(k === "overdue" ? { tone: "danger" as const } : { drop: { due: k === "nodate" ? null : k } }),
         tasks: list.filter((t) => !isMeeting(t)),
         children: meetings.length ? [{ key: k + ":meetings", label: "Meetings", kind: "meetings" as const, tasks: meetings }] : [],
       };
@@ -519,24 +547,61 @@ export function groupTasks(ts: Task[], g: GroupKey, S: State, view: string, toda
       const known = new Set(p.initiatives.map((i) => i.id));
       return {
         tasks: list.filter((t) => !t.initId || !known.has(t.initId)),
-        children: p.initiatives.map((i) => ({ key: i.id, label: i.name, color: p.color, init: true, tasks: list.filter((t) => t.initId === i.id) })).filter((x) => x.tasks.length),
+        children: p.initiatives
+          .map((i) => ({ key: i.id, label: i.name, color: p.color, init: true, drop: { projId: p.id, initId: i.id }, tasks: list.filter((t) => t.initId === i.id) }))
+          .filter(keep),
       };
     };
     if (view.startsWith("p:")) {
       const p = S.projects.find((x) => x.id === view.slice(2));
       if (!p) return [{ key: "all", label: "", tasks: ts }];
       const { tasks, children } = split(p, ts);
-      return [{ key: "none", label: "", tasks }, ...children!];
+      // While dragging, the initiative-less part gets a header so it can be dropped on too.
+      return [{ key: "none", label: keepEmpty ? "No initiative" : "", drop: { projId: p.id, initId: null }, tasks }, ...children!];
     }
     const inbox = ts.filter((t) => !t.projId || !S.projects.some((p) => p.id === t.projId));
     const all: Group[] = [
-      { key: "inbox", label: "No project", tasks: inbox },
-      ...S.projects.map((p) => ({ key: p.id, label: p.name, color: p.color, ...split(p, ts.filter((t) => t.projId === p.id)) })),
+      { key: "inbox", label: "No project", drop: { projId: null, initId: null }, tasks: inbox },
+      ...S.projects.map((p) => ({ key: p.id, label: p.name, color: p.color, drop: { projId: p.id, initId: null }, ...split(p, ts.filter((t) => t.projId === p.id)) })),
     ];
-    return all.filter((x) => x.tasks.length || x.children?.length);
+    return all.filter(keep);
   }
 
   return [{ key: "all", label: "", tasks: ts }];
+}
+
+const addDaysFrom = (d: string, n: number) => { const x = new Date(d + "T00:00"); x.setDate(x.getDate() + n); return ymd(x); };
+
+/**
+ * What dragging `t` into a group (or, in an ungrouped list sorted by priority or due date, onto another task) changes:
+ * only the fields that differ, or null when the drop does nothing or isn't allowed (a meeting's date belongs to the calendar).
+ */
+export function dropPatch(t: Task, target: Partial<Task> | undefined): Partial<Task> | null {
+  if (!target) return null;
+  if (t.meeting && "due" in target) return null; // the calendar owns a meeting's date
+  const out: Partial<Task> = {};
+  for (const [k, v] of Object.entries(target) as [keyof Task, unknown][]) {
+    if ((t[k] ?? null) !== (v ?? null)) (out as Record<string, unknown>)[k] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** In an ungrouped list sorted by priority or due date, dropping onto a task takes that task's priority or date. */
+export function rowDrop(target: Task, sort: SortKey, today: string): Partial<Task> | undefined {
+  if (sort === "pri") return { pri: target.pri };
+  if (sort === "due" && !target.done && (!target.due || target.due >= today)) return { due: target.due };
+  return undefined;
+}
+
+/** Short description of a drop for the undo toast, e.g. "Moved to Priority 2". */
+export function dropLabel(p: Partial<Task>, S: State): string {
+  if ("pri" in p) return `Priority ${p.pri}`;
+  if ("due" in p) return p.due ? dateLabel(p.due) : "No date";
+  if ("initId" in p && p.initId) return S.projects.flatMap((x) => x.initiatives).find((i) => i.id === p.initId)?.name ?? "initiative";
+  if ("projId" in p) return p.projId ? S.projects.find((x) => x.id === p.projId)?.name ?? "project" : "No project";
+  if ("initId" in p) return "No initiative";
+  if ("accountId" in p) return p.accountId ? S.accounts.find((a) => a.id === p.accountId)?.name ?? "account" : "No account";
+  return "group";
 }
 
 /** All descendant ids of a task (subtasks, sub-subtasks, …). */
