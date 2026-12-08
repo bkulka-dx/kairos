@@ -17,10 +17,22 @@ export async function POST(req: Request) {
   let u: URL;
   try { u = new URL(String(url ?? "")); } catch { await log({ ...who, result: "bad url" }); return Response.json({ error: "Bad URL" }, { status: 400 }); }
   if (!/^https?:$/.test(u.protocol)) return Response.json({ error: "Only http(s) links" }, { status: 400 });
-  const run = (args: string[]) => new Promise<string>((r) => execFile("open", args, { timeout: 10_000 }, (e, _o, err) => r(e ? (err || e.message).trim() || "failed" : "")));
-  // execFile (no shell): the URL is a single argument. Chrome if it's installed, else the default browser.
-  const chrome = await run(["-a", "Google Chrome", u.href]);
-  const fallback = chrome ? await run([u.href]) : "";
-  await log({ ...who, url: u.origin + u.pathname.slice(0, 60), result: !chrome ? "opened in Chrome" : !fallback ? `Chrome failed (${chrome}); opened in default browser` : `failed: ${chrome} / ${fallback}` });
-  return !chrome || !fallback ? Response.json({ ok: true, ...(chrome && { browser: "default" }) }) : Response.json({ error: `Couldn't open the link: ${chrome}` }, { status: 500 });
+  const run = (cmd: string, args: string[]) => new Promise<string>((r) => execFile(cmd, args, { timeout: 10_000 }, (e, _o, err) => r(e ? (err || e.message).trim() || "failed" : "")));
+  // Chrome (since ~Dec 2026, v158) accepts `open -a "Google Chrome" <url>` with exit 0 and then silently drops it, so
+  // ask Chrome itself for a new tab via AppleScript. execFile (no shell) and the URL arrives as argv, never spliced
+  // into the script. Falls back to `open -a`, then the default browser.
+  const script = [
+    "on run argv",
+    'tell application "Google Chrome"',
+    "if (count of windows) = 0 then make new window",
+    "tell front window to make new tab with properties {URL:(item 1 of argv)}",
+    "activate",
+    "end tell",
+    "end run",
+  ].flatMap((l) => ["-e", l]);
+  const chrome = await run("osascript", [...script, u.href]);
+  const viaOpen = chrome ? await run("open", ["-a", "Google Chrome", u.href]) : "";
+  const fallback = chrome && viaOpen ? await run("open", [u.href]) : "";
+  await log({ ...who, url: u.origin + u.pathname.slice(0, 60), result: !chrome ? "opened in Chrome" : !viaOpen ? `Chrome script failed (${chrome}); used open -a` : !fallback ? `Chrome failed (${chrome}); opened in default browser` : `failed: ${chrome} / ${fallback}` });
+  return !chrome || !viaOpen || !fallback ? Response.json({ ok: true, ...(chrome && viaOpen && { browser: "default" }) }) :Response.json({ error: `Couldn't open the link: ${chrome}` }, { status: 500 });
 }
