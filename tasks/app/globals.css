@@ -1234,6 +1234,15 @@ select.cell { width: 100%; }
 .tk-person:hover { text-decoration: underline; }
 .tk-check { flex-direction: row !important; align-items: center; gap: 6px !important; font-weight: 500 !important; }
 .ticket-detail .ticket-body { margin-left: 0; }
+/* Analysis section (components/Analyses.tsx) */
+.analysis-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.analysis { border: 1px solid var(--border, transparent); border-radius: 8px; padding: 6px 10px; }
+.analysis-head { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: 12.5px; color: var(--fg-3); }
+.analysis:hover .comment-tools, .analysis:focus-within .comment-tools { opacity: 1; }
+.analysis-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--fg); cursor: pointer; text-align: left; }
+.analysis-toggle strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.analysis-meta { white-space: nowrap; }
+.analysis-body { margin: 4px 0 6px 20px; font-size: 13px; }
 
 /* ---- person pane ---- */
 .pd-head { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
@@ -1839,6 +1848,14 @@ a.sn-chip:hover { background: color-mix(in srgb, var(--ac) 18%, var(--bg)); }
 .dock-tab:hover .dock-tab-x, .dock-tab.is-on .dock-tab-x, .dock-tab-x:focus-visible { opacity: 1; }
 .dock-tab-x:hover { background: var(--bg-active); color: var(--fg); }
 .dock-mode { width: 28px; height: 28px; }
+/* benbot's chat tabs: shrink to share the strip, scroll past that; a spinner while answering, a dot for a new reply. */
+.dock-tabs { overflow-x: auto; scrollbar-width: none; }
+.dock-tab { flex: 0 1 auto; min-width: 72px; }
+.dock-tab[draggable="false"] { cursor: pointer; }
+.dock-tab-spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent); animation: dock-spin 0.7s linear infinite; }
+@keyframes dock-spin { to { transform: rotate(360deg); } }
+.dock-tab-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.dock-add { flex: none; width: 26px; height: 26px; }
 
 /* drop targets while a tab is dragged: left / right third splits, the middle combines */
 .dock-drop { position: absolute; inset: 0; z-index: 10; border-radius: 18px; }

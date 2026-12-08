@@ -140,11 +140,14 @@ function Btn({ label, onClick, children, active, className = "", disabled }: { l
 
 /** Chips for the other chats answering (or just answered) while this one is shown: one click switches, nothing stops. */
 function OtherChats({ bot }: { bot: Benbot }) {
-  const done = bot.chats.filter((c) => c.unread && !c.running && c.id !== bot.chatId);
-  if (!bot.others.length && !done.length) return null;
+  // Chats with a tab show their state there.
+  const tabbed = (id: string) => bot.tabs.some((t) => t.key === id);
+  const others = bot.others.filter((c) => !tabbed(c.id));
+  const done = bot.chats.filter((c) => c.unread && !c.running && c.id !== bot.chatId && !tabbed(c.id));
+  if (!others.length && !done.length) return null;
   return (
     <div className="bb-others" role="list" aria-label="Other chats">
-      {bot.others.map((c) => (
+      {others.map((c) => (
         <button key={c.id} type="button" role="listitem" className={`bb-other ${c.waiting ? "is-waiting" : ""}`} onClick={() => bot.openChat(c.id)}
           title={c.waiting ? `${c.title} — needs your approval` : `${c.title} — answering`}>
           {c.waiting ? <IAlert size={12} /> : <span className="bb-spin" />}<span>{c.title}</span>
@@ -549,6 +552,24 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
     else if (ref) (ref as React.RefObject<ComposerHandle>).current = { focus: () => ta.current?.focus(), addFiles };
   }, [ref, addFiles]);
   useEffect(() => { setDropped([]); }, [bot.chatId]);
+  // Each tab keeps its own unsent draft and files. A draft tab renamed by the server keeps its draft (same tab, new key).
+  const drafts = useRef(new Map<string, { text: string; files: OutgoingFile[] }>());
+  const cur = useRef({ key: bot.tabKey, text, files });
+  useEffect(() => {
+    const prev = cur.current;
+    if (prev.key !== bot.tabKey) {
+      const renamed = prev.key.startsWith("new:") && !bot.tabs.some((t) => t.key === prev.key) && !drafts.current.has(bot.tabKey);
+      if (!renamed) {
+        drafts.current.set(prev.key, { text: prev.text, files: prev.files });
+        const d = drafts.current.get(bot.tabKey);
+        drafts.current.delete(bot.tabKey);
+        setText(d?.text ?? ""); setFiles(d?.files ?? []);
+      }
+    }
+    for (const k of drafts.current.keys()) if (!bot.tabs.some((t) => t.key === k)) drafts.current.delete(k);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot.tabKey]);
+  cur.current = { key: bot.tabKey, text, files };
   // A new stage: take its draft (if any), un-drop its items, and focus.
   const stagedKey = bot.staged?.key;
   useEffect(() => {

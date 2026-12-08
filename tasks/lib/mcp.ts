@@ -5,7 +5,7 @@ import { z } from "zod";
 import {
   COLORS, HEALTH, PROJECT_ICONS, TIERS, addDays, allTags, applyFilters, daysUntil, normTag, defaultDisplay, descendants, groupTasks, inView, parse, isRecurring, parseRecur, plain, recurLabel, sortTasks, uid, findTaskRef, taskRef,
   TICKET_SOURCES, ticketPhase, type Account, type Group, type Health, type Person, type Project, type ProjectIcon, type State, type Suggestion, type Task, type Ticket, type TicketSource,
-  LOE, toLoe, ymd, type Loe,
+  LOE, toLoe, ymd, type Analysis, type Loe,
 } from "./model";
 import { dayHours, describePlan, fmtMin, indexTasks, loadByDay, rollsUp, roomPlan, sizeInfo, type DayLoad, type RoomPlan } from "./capacity";
 import { importStatus, runImport, ticketKey } from "./tickets";
@@ -248,12 +248,16 @@ export function detail(s: State, t: Task) {
     subtasks: sortTasks(s.tasks.filter((x) => x.parentId === t.id), "created", "asc").map((x) => summary(s, x)),
     comments: (t.comments ?? []).map((c) => ({ id: c.id, at: new Date(c.at).toISOString(), edited: !!c.edited, text: htmlToMd(c.html) })),
     tickets: (t.tickets ?? []).map((id) => s.tickets.find((x) => x.id === id)).filter((x): x is Ticket => !!x).map((x) => ticketOut(s, x)),
+    ...(t.analyses?.length && { analyses: t.analyses.map((a) => analysisOut(a)) }),
     ...(docsFor(s, { task: t.id }).length && { linked_docs: docsOf(s, { task: t.id }) }),
     created_at: new Date(t.created).toISOString(),
     ...(t.doneAt && t.done && { completed_at: new Date(t.doneAt).toISOString() }),
     ...(t.recur && { times_completed: t.completions ?? 0 }),
   };
 }
+const analysisOut = (a: Analysis, on?: string) => ({
+  id: a.id, at: new Date(a.at).toISOString(), title: a.title, ...(a.skill && { skill: a.skill }), ...(a.confidence && { confidence: a.confidence }), ...(on && { on }), markdown: a.md,
+});
 export function ticketOut(s: State, t: Ticket, full = false) {
   return {
     id: t.id, key: t.key, source: TICKET_SOURCES[t.source], title: t.title, status: t.status, url: t.url ?? null,
@@ -263,6 +267,7 @@ export function ticketOut(s: State, t: Ticket, full = false) {
     ...(t.requestType && { request_type: t.requestType }), ...(t.stage && { stage: t.stage }), ...(t.openedOn && { opened_on: t.openedOn }),
     ...(t.summary && { summary: full ? t.summary : t.summary.slice(0, 240) }),
     ...(full && t.context && { context: t.context }), ...(full && t.notes && { notes: t.notes }),
+    ...(full && t.analyses?.length && { analyses: t.analyses.map((a) => analysisOut(a)) }),
     ...(full && { tasks: s.tasks.filter((x) => x.tickets?.includes(t.id)).map((x) => ({ id: x.id, title: x.title, completed: x.done })) }),
     ...(full && docsFor(s, { ticket: t.id }).length && { linked_docs: docsOf(s, { ticket: t.id }) }),
     phase: ticketPhase(t), ...(t.mine && { mine: true }), ...(t.assignees?.length && { assignees: t.assignees }),
@@ -1360,6 +1365,43 @@ export function buildServer(ctx: AiContext = { origin: "mcp" }) {
   }, safe(async ({ task_id, ticket, detach }) => {
     const s = await mutate((s) => linkTicket(s, findTask(s, task_id).id, findTicket(s, ticket).id, !detach));
     return detail(s, findTask(s, task_id)).tickets;
+  }));
+  server.registerTool("save_analysis", {
+    title: "Save analysis",
+    description: "Save an analysis (an /investigate-ticket or /dx-analyst write-up) to a ticket or task, in its own Analysis section, apart from notes and comments. " +
+      "Saved on the ticket when one is given (the task shows its linked tickets' analyses too), otherwise on the task. Each run adds a new dated entry; " +
+      "pass replace_id to overwrite an earlier one instead. Never changes status, assignees, dates or notes.",
+    inputSchema: {
+      ticket: z.string().optional().describe("Id, key, URL or title: the primary ticket, if there is one"),
+      task_id: z.string().optional().describe("Task id or ref like T-42; used when there's no ticket"),
+      title: z.string().min(1).max(200).describe("e.g. \"Investigation: SSO errors after domain change\""),
+      markdown: md.describe("The whole write-up in Markdown, citations and sources included"),
+      skill: z.string().optional().describe("The skill that produced it, e.g. investigate-ticket"),
+      confidence: z.enum(["high", "medium", "low"]).optional(),
+      replace_id: z.string().optional().describe("Overwrite this analysis instead of adding one"),
+    },
+  }, safe(async (a) => {
+    if (!a.ticket && !a.task_id) throw new Error("Pass a ticket or a task_id.");
+    if (!a.markdown.trim()) throw new Error("The analysis is empty.");
+    let out: { on: string; id: string } = { on: "", id: "" };
+    await mutate((s) => {
+      const entry = (cur?: Analysis[]): Analysis[] => {
+        const prev = a.replace_id ? cur?.find((x) => x.id === a.replace_id) : undefined;
+        if (a.replace_id && !prev) throw new Error(`No analysis ${a.replace_id} there.`);
+        const e: Analysis = { id: prev?.id ?? uid(), at: Date.now(), title: a.title.trim(), md: a.markdown.trim(), ...(a.skill && { skill: a.skill }), ...(a.confidence && { confidence: a.confidence }) };
+        out.id = e.id;
+        return prev ? (cur ?? []).map((x) => (x.id === prev.id ? e : x)) : [...(cur ?? []), e];
+      };
+      if (a.ticket) {
+        const t = findTicket(s, a.ticket);
+        out.on = `ticket ${t.key}`;
+        return { ...s, tickets: s.tickets.map((x) => (x.id === t.id ? { ...x, analyses: entry(x.analyses), updated: Date.now() } : x)) };
+      }
+      const t = findTask(s, a.task_id!);
+      out.on = `task ${taskRef(t) || t.title}`;
+      return { ...s, tasks: s.tasks.map((x) => (x.id === t.id ? { ...x, analyses: entry(x.analyses) } : x)) };
+    });
+    return { saved: true, analysis_id: out.id, on: out.on };
   }));
   server.registerTool("ce_import_status", {
     title: "CE ticket sync status", description: "Settings, progress and last result of the CE ticket sync (#customerengineering + #ce-postsales-recap).", annotations: RO,

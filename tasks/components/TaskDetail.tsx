@@ -14,6 +14,7 @@ import { taskItems, useTaskActions, useTaskMenu } from "./menus";
 import RichEditor from "./RichEditor";
 import Tickets from "./Tickets";
 import LinkedDocs from "./LinkedDocs";
+import Analyses from "./Analyses";
 import ClaudeContext from "./ClaudeContext";
 import { TaskPeople } from "./People";
 import { InspectNav } from "./inspect";
@@ -174,6 +175,7 @@ export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiativ
         {t.meeting && <Transcription t={t} />}
         <LinkedDocs S={S} upd={upd} type="task" id={t.id} />
         <Tickets t={t} S={S} upd={upd} />
+        <Analyses key={t.id} S={S} upd={upd} task={t} />
         <Subtasks t={t} S={S} patch={patch} addSubtask={addSubtask} remove={remove} open={open} today={today} />
         <Comments t={t} set={set} />
         <ClaudeContext key={t.id} type="task" id={t.id} />

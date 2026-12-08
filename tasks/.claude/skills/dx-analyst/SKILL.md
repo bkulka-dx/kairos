@@ -2,7 +2,7 @@
 name: dx-analyst
 description: Pull evidence from a customer's DX instance (getdx.com) with the DX CLI tools in Tasks — snapshots, DXI and drivers, team breakdowns, scorecards, software catalog, Data Studio SQL, self-service workflows — and stage fixes for approval. Use whenever a task, ticket or question involves a customer account, whenever asked "what does DX show", and as the DX step of /investigate-ticket.
 model: sonnet
-allowed-tools: mcp__tasks__get_account mcp__tasks__list_accounts mcp__tasks__dx_status mcp__tasks__dx_account_summary mcp__tasks__dx_read mcp__tasks__dx_snapshot_detail mcp__tasks__dx_team_breakdown mcp__tasks__dx_scorecard_detail mcp__tasks__dx_catalog_search mcp__tasks__dx_studio_schema mcp__tasks__dx_studio_query mcp__tasks__dx_comments mcp__tasks__dx_propose_change mcp__tasks__dx_list_proposals mcp__tasks__staff_accounts_overview
+allowed-tools: mcp__tasks__get_account mcp__tasks__list_accounts mcp__tasks__dx_status mcp__tasks__dx_account_summary mcp__tasks__dx_read mcp__tasks__dx_snapshot_detail mcp__tasks__dx_team_breakdown mcp__tasks__dx_scorecard_detail mcp__tasks__dx_catalog_search mcp__tasks__dx_studio_schema mcp__tasks__dx_studio_query mcp__tasks__dx_comments mcp__tasks__dx_propose_change mcp__tasks__dx_list_proposals mcp__tasks__staff_accounts_overview mcp__tasks__save_analysis mcp__tasks__get_task mcp__tasks__get_ticket
 ---
 
 # /dx-analyst
@@ -73,3 +73,15 @@ flagged as destructive and need an extra confirmation.
 Cite DX like any other source: `[[n]](<staff_url or DX web URL from the summary>)`, and list it under Sources as
 `dx <command> <args>`, its type (DX CLI), the as-of time, and what it showed. Example:
 `3. [Acme in DX](https://app.getdx.com/staff/accounts/123): DX CLI, dx snapshots driverScores list --id MjUy (as of 2026-12-04 09:10). Deep Work fell 8 pts to 61.`
+
+## 7. Save the analysis
+
+When you were run on a task or ticket (a ref like `T-42`, a ticket key, or one pinned in benbot), save your answer as its own
+entry in that item's Analysis section with `save_analysis`, once, at the end:
+
+- `ticket`: the task's primary ticket (the open one, or the most recently updated), else `task_id`. Don't save to both.
+- `title`: `DX analysis: <task or ticket title>`. `skill`: `dx-analyst`. `confidence` if you stated one.
+- `markdown`: the whole answer as given in chat, citations and Sources included. Never survey comments (see Sensitive).
+
+Skip the save when you're the DX step of `/investigate-ticket` (its own save covers it) or when there's no task or ticket
+(an account or portfolio question). If the save fails, say so after the answer.

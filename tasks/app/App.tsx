@@ -269,8 +269,8 @@ export default function App() {
   const selPerson = selPersonId ? S.people.find((x) => x.id === selPersonId) : undefined;
   const selTicket = selTicketId ? S.tickets.find((x) => x.id === selTicketId) : undefined;
   const detailOpen = !!(selTask || selPerson || selTicket);
-  const dockMode = dock.modeFor(detailOpen && botOpen);
-  botBehind.current = botOpen && dockMode === "tabbed" && dock.tab !== "bot";
+  const dockMode = dock.modeFor(detailOpen && botOpen, (detailOpen ? 1 : 0) + (botOpen ? bot.tabs.length : 0));
+  botBehind.current = botOpen && detailOpen && dockMode === "tabbed" && dock.tab !== "bot";
   const inspect: Inspect = {
     task: setSel, person: (id) => setSel(personSel(id)), ticket: (id) => setSel(ticketSel(id)), close: () => setSel(null), selected: sel,
     back: trail.back, forward: trail.forward, canBack: trail.canBack, canForward: trail.canForward,
@@ -746,7 +746,16 @@ export default function App() {
                 remove={() => { const name = selPerson.name; setSel(null); upd((s) => ops.deletePerson(s, selPerson.id), "Delete person"); undoable(`Deleted ${name}`); }} />
             ) : selTicket ? <TicketDetail x={selTicket} S={S} upd={upd} patch={patch} /> : null
           ) },
-        { id: "bot", open: botOpen, close: () => toggleBot(false), label: bot.title || "benbot", icon: <BenbotIcon size={16} />, node: botOpen && (
+        { id: "bot", open: botOpen, close: () => toggleBot(false), label: bot.title || "benbot", icon: <BenbotIcon size={16} />,
+          // One tab per open chat; closing the last one closes benbot.
+          tabs: bot.tabs.map((t) => ({
+            key: t.key, label: t.title, active: t.key === bot.tabKey, busy: t.running, dot: t.unread && t.key !== bot.tabKey,
+            tip: t.waiting ? `${t.title} — needs your approval` : t.running ? `${t.title} — answering` : t.title,
+            select: () => { void bot.openChat(t.key); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".bb-composer textarea")?.focus(), 50); },
+            close: () => { if (bot.tabs.length === 1) toggleBot(false); else void bot.closeTab(t.key); },
+          })),
+          add: { label: "New chat", run: () => { bot.newChat(); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".bb-composer textarea")?.focus(), 50); } },
+          node: botOpen && (
             <BenbotPanel bot={bot} storageKey="tasks-benbot" onClose={() => toggleBot(false)} context={botContext} renderers={botRenderers}
               linkTitles={linkTitles} favicon={faviconUrl} onOpenRef={smartLinks.openRef} openExternal={openInChrome} refAvatar={smartLinks.refAvatar}
               toolLabels={(name, input) => {

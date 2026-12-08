@@ -45,6 +45,11 @@ export const TIERS = ["Strategic", "Enterprise", "Growth", "SMB"];
  */
 export type Recur = { every: number; unit: "day" | "week" | "month" | "year"; days?: number[]; monthDay?: number };
 export type Comment = { id: string; html: string; at: number; edited?: number };
+/**
+ * A saved analysis of a task or ticket (an /investigate-ticket or /dx-analyst run), kept in its own section apart from
+ * notes and comments. `md` is the full write-up in Markdown; newest last. Saved with the MCP save_analysis tool.
+ */
+export type Analysis = { id: string; at: number; title: string; md: string; skill?: string; confidence?: "high" | "medium" | "low" };
 export type Task = {
   id: string; title: string; desc: string; done: boolean; due: string | null; pri: number;
   num?: number; // short sequential id, shown as T-<num> (see taskRef); assigned by the server on save (withNums)
@@ -53,6 +58,7 @@ export type Task = {
   recur?: Recur | null; completions?: number; lastDoneAt?: number; accountId?: string | null;
   tags?: string[]; people?: string[]; doneLog?: string[]; // doneLog: dates a recurring task was completed
   tickets?: string[]; // ids of linked tickets (state.tickets)
+  analyses?: Analysis[]; // saved analyses of this task (one without a ticket); a linked ticket's are shown with them
   meeting?: MeetingRef; // set on tasks synced from Google Calendar (lib/gcal.ts); the calendar owns title, due and desc
   rules?: string[]; // ids of the rules applied to this task (lib/rules.ts), so each applies once
   fromRule?: string; // set on a subtask a rule added
@@ -152,6 +158,7 @@ export type Ticket = {
   replies?: number; lastReplyAt?: number; // thread activity
   openedOn?: string | null; // YYYY-MM-DD
   notes?: string; // your own notes, in Markdown
+  analyses?: Analysis[]; // saved analyses (investigations) of this ticket, newest last
   loe?: Loe; // estimated effort for the ask (CE import), copied to the task it creates
   origin?: TaskOrigin; // who created it (set on create)
   created: number; updated: number; lastSeen?: string; closedAt?: number;

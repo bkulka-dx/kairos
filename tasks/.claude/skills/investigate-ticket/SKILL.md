@@ -1,8 +1,8 @@
 ---
 name: investigate-ticket
-description: Investigate a task or its linked ticket (CE request, Jira issue): frame the actual problem, search Jira/Confluence, Slack history, past tickets and tasks, and public docs for answers, then give a recommended path forward and a DRAFT customer response, and append the findings to the ticket's notes. Use when asked to investigate, research, triage or "find an answer" for a task or ticket.
+description: Investigate a task or its linked ticket (CE request, Jira issue): frame the actual problem, search Jira/Confluence, Slack history, past tickets and tasks, and public docs for answers, then give a recommended path forward and a DRAFT customer response, and save the write-up to the ticket's (or task's) Analysis section. Use when asked to investigate, research, triage or "find an answer" for a task or ticket.
 model: sonnet
-allowed-tools: mcp__tasks__get_task mcp__tasks__list_tasks mcp__tasks__get_ticket mcp__tasks__list_tickets mcp__tasks__get_account mcp__tasks__update_ticket mcp__tasks__add_comment mcp__claude_ai_Atlassian_Rovo_v2__search mcp__claude_ai_Atlassian_Rovo_v2__searchJiraIssuesUsingJql mcp__claude_ai_Atlassian_Rovo_v2__searchConfluence mcp__claude_ai_Atlassian_Rovo_v2__getJiraIssue mcp__claude_ai_Atlassian_Rovo_v2__getConfluenceContent mcp__claude_ai_Atlassian_Rovo_v2__getAccessibleAtlassianResources mcp__claude_ai_Slack__slack_search_public_and_private mcp__claude_ai_Slack__slack_read_thread mcp__claude_ai_Slack__slack_read_channel WebSearch WebFetch ToolSearch mcp__tasks__dx_status mcp__tasks__dx_account_summary mcp__tasks__dx_read mcp__tasks__dx_snapshot_detail mcp__tasks__dx_team_breakdown mcp__tasks__dx_scorecard_detail mcp__tasks__dx_catalog_search mcp__tasks__dx_studio_schema mcp__tasks__dx_studio_query mcp__tasks__dx_comments mcp__tasks__dx_propose_change mcp__tasks__dx_list_proposals
+allowed-tools: mcp__tasks__get_task mcp__tasks__list_tasks mcp__tasks__get_ticket mcp__tasks__list_tickets mcp__tasks__get_account mcp__tasks__save_analysis mcp__claude_ai_Atlassian_Rovo_v2__search mcp__claude_ai_Atlassian_Rovo_v2__searchJiraIssuesUsingJql mcp__claude_ai_Atlassian_Rovo_v2__searchConfluence mcp__claude_ai_Atlassian_Rovo_v2__getJiraIssue mcp__claude_ai_Atlassian_Rovo_v2__getConfluenceContent mcp__claude_ai_Atlassian_Rovo_v2__getAccessibleAtlassianResources mcp__claude_ai_Slack__slack_search_public_and_private mcp__claude_ai_Slack__slack_read_thread mcp__claude_ai_Slack__slack_read_channel WebSearch WebFetch ToolSearch mcp__tasks__dx_status mcp__tasks__dx_account_summary mcp__tasks__dx_read mcp__tasks__dx_snapshot_detail mcp__tasks__dx_team_breakdown mcp__tasks__dx_scorecard_detail mcp__tasks__dx_catalog_search mcp__tasks__dx_studio_schema mcp__tasks__dx_studio_query mcp__tasks__dx_comments mcp__tasks__dx_propose_change mcp__tasks__dx_list_proposals
 ---
 
 # /investigate-ticket
@@ -10,8 +10,8 @@ allowed-tools: mcp__tasks__get_task mcp__tasks__list_tasks mcp__tasks__get_ticke
 A fast first pass on a task's problem: work out what is really being asked, find whether it has been answered before,
 recommend a path forward, and draft a reply, every claim cited, with takeaways and learning links in footnotes at the end. Aim to finish in a few minutes. A short, well-sourced answer is better than a long survey.
 
-You **read** everywhere but **write** only two things, both through the Tasks app (`tasks` MCP): an appended block in the ticket's
-notes (`update_ticket` with `append_notes`), or a task comment when there is no ticket. You never post to Slack, email, Jira or Confluence.
+You **read** everywhere but **write** only one thing, through the Tasks app (`tasks` MCP): the write-up, saved with `save_analysis`
+to the Analysis section of the primary ticket, or of the task when there is no ticket. You never post to Slack, email, Jira or Confluence.
 The customer response is a **draft** for Ben to edit and send himself.
 
 ## 1. Load
@@ -136,20 +136,16 @@ Rules:
 
 ## 5. Save
 
-- **Ticket**: `update_ticket` on the primary ticket with `append_notes` (it appends and never replaces your notes):
+Every run saves its analysis as its own entry in the Analysis section, apart from notes and comments. Call `save_analysis` once:
 
-  ```
-  ### Investigation <YYYY-MM-DD>
-  **TL;DR**: ... (Confidence: ...)
-  **DX**: <one line: what DX shows, or "no DX connection">
-  **Path**: 1. ... 2. ...
-  **Sources**: 1. [title](url) 2. [title](url)
-  **Takeaways**: - ... - ...
-  ```
+- `ticket`: the primary ticket's id or key. With no ticket, pass `task_id` (the task ref) instead. A ticket's analyses also show on
+  every task linked to it, so don't save to both.
+- `title`: `Investigation: <task title>`. `skill`: `investigate-ticket`. `confidence`: `high`, `medium` or `low`, from the TL;DR.
+- `markdown`: the whole answer from step 4, exactly as given in chat: every section, the draft response, Sources, Takeaways and
+  Learn more, with the same citation numbers. Leave out the `## Investigation:` heading line (the title replaces it).
 
-  Keep the citation numbers the same as in chat. Leave out the draft response and Learn more; they stay in chat.
-- **No ticket**: `add_comment` on the task with the same block.
-- Don't change status, assignees, due dates or anything else.
+Each run adds a new dated entry, so earlier analyses stay. Pass `replace_id` only when Ben asks to redo or overwrite one.
+Don't change notes, status, assignees, due dates or anything else.
 
 ## Arguments
 
@@ -161,4 +157,4 @@ Rules:
 - Tasks app unreachable (`tasks` MCP errors): stop and say the app at http://127.0.0.1:3000 must be running.
 - A connector (Slack, Atlassian) is unavailable: continue with the other sources and note the gap under "What we found".
 - DX errors (CLI missing, token, verification failed): put the error under "What DX shows" and continue with the other sources.
-- Save fails: still give the full answer in chat, and say the notes weren't saved.
+- Save fails: still give the full answer in chat, and say the analysis wasn't saved.

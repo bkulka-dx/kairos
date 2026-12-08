@@ -3,6 +3,8 @@
 // Several chats can answer at once. Each chat has its own session (messages, stream, status, approvals, code mode); the
 // panel shows one of them, and switching chats never stops the others. A chat started in the panel lives under a draft
 // key ("new:1") until the server names it. Turns that keep running server-side after a reload are polled until they land.
+// Chats open in tabs: `tabs` is the ordered list of open session keys (the host renders them), the shown one is `tabKey`.
+// Opening a chat from history focuses its tab or opens a new one; the open tabs are remembered across reloads.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AugmentLevel, BenbotInfo, Chat, ChatSummary, ContextItem, Message, Part, PermissionRequest, StreamEvent, TurnRequest } from "../protocol";
 
@@ -53,6 +55,9 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [sessions, setSessions] = useState<Record<string, Session>>({ "new:0": blank(null) });
   const [viewKey, setViewKey] = useState("new:0");
+  const [tabs, setTabsState] = useState<string[]>(["new:0"]);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
   const [unread, setUnread] = useState<string[]>([]); // chats that finished answering while you were looking at another
   const [model, setModelState] = useState("");
   const [staged, setStaged] = useState<Staged | null>(null);
@@ -62,6 +67,14 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
   viewRef.current = viewKey;
   const draftSeq = useRef(0);
   const aborts = useRef(new Map<string, AbortController>()); // session key → its live stream
+
+  /** Update the open tabs (synchronously visible through tabsRef) and remember the named ones. */
+  const setTabs = useCallback((fn: (t: string[]) => string[]) => {
+    const n = fn(tabsRef.current);
+    if (n === tabsRef.current) return;
+    tabsRef.current = n; setTabsState(n);
+    try { localStorage.setItem(storageKey + ":tabs", JSON.stringify(n.filter((k) => !isDraft(k)))); } catch {}
+  }, [storageKey]);
 
   /**
    * Update one session (creating it if a just-opened chat hasn't rendered yet, e.g. newChat() then send()). Functional,
@@ -113,38 +126,73 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
     } catch { return false; }
   }, [api, codeIds]);
 
+  const isEmptyDraft = (k: string) => { const s = sessRef.current[k]; return isDraft(k) && !s?.busy && !s?.messages.length; };
+
+  /** Show `k`, opening a tab for it if it has none: an empty new-chat tab is reused, otherwise it goes right of the shown tab. */
+  const showTab = useCallback((k: string) => {
+    setTabs((t) => {
+      if (t.includes(k)) return t;
+      const cur = viewRef.current;
+      const i = t.indexOf(cur);
+      if (i >= 0 && cur !== k && isEmptyDraft(cur)) return t.map((x) => (x === cur ? k : x));
+      return i < 0 ? [...t, k] : [...t.slice(0, i + 1), k, ...t.slice(i + 1)];
+    });
+    viewRef.current = k; // so a send() right after (e.g. newChat then send) goes to this chat
+    setViewKey(k);
+    setUnread((u) => u.filter((x) => x !== k));
+  }, [setTabs]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openChat = useCallback(async (id: string | null) => {
-    // A draft key (a new chat still answering, not named yet) just switches the view to it.
+    // A draft key (a new chat still answering, not named yet) just switches to it.
     if (id && isDraft(id)) {
       if (!sessRef.current[id]) return;
-      viewRef.current = id; setViewKey(id);
+      showTab(id);
       try { localStorage.removeItem(storageKey + ":chat"); } catch {}
       return;
     }
     let key = id;
     if (!key) {
-      // Reuse the empty draft if there is one, so "New chat" twice doesn't pile them up.
-      key = Object.entries(sessRef.current).find(([k, s]) => isDraft(k) && !s.busy && !s.messages.length)?.[0] ?? "new:" + ++draftSeq.current;
+      // Reuse an empty new-chat tab if there is one, so "New chat" twice doesn't pile them up.
+      key = tabsRef.current.find(isEmptyDraft) ?? "new:" + ++draftSeq.current;
     }
     const k = key;
-    viewRef.current = k; // so a send() right after (e.g. newChat then send) goes to this chat
-    setViewKey(k);
-    setUnread((u) => u.filter((x) => x !== k));
-    // Drop sessions nobody needs any more: idle, not shown, and reloadable from the server (or empty drafts).
+    showTab(k);
+    // Drop sessions nobody needs any more: idle, not in a tab, and reloadable from the server (or empty drafts).
     setSessions((all) => {
       const next: Record<string, Session> = {};
-      for (const [kk, s] of Object.entries(all)) if (kk === k || s.busy || s.elsewhere || s.permissions.length || (isDraft(kk) && s.messages.length)) next[kk] = s;
+      for (const [kk, s] of Object.entries(all)) if (kk === k || tabsRef.current.includes(kk) || s.busy || s.elsewhere || s.permissions.length || (isDraft(kk) && s.messages.length)) next[kk] = s;
       if (!next[k]) next[k] = id ? blank(id, codeIds().includes(id)) : blank(null);
       else next[k] = { ...next[k], error: "" };
       return next;
     });
     try { id ? localStorage.setItem(storageKey + ":chat", id) : localStorage.removeItem(storageKey + ":chat"); } catch {}
-    if (id && !(await load(id)) && viewRef.current === id) {
-      try { localStorage.removeItem(storageKey + ":chat"); } catch {}
+    if (id && !(await load(id))) {
+      // Gone (deleted elsewhere): drop its tab.
       setSessions((all) => { const n = { ...all }; delete n[id]; return n; });
-      openChat(null);
+      if (viewRef.current === id) { try { localStorage.removeItem(storageKey + ":chat"); } catch {} await closeTabRef.current(id); }
+      else setTabs((t) => t.filter((x) => x !== id));
     }
-  }, [load, codeIds, storageKey]);
+  }, [load, codeIds, storageKey, showTab, setTabs]);
+
+  /** Close a chat's tab (a turn it's running keeps going server-side). The last tab closing leaves one empty new chat. */
+  const closeTab = useCallback(async (key: string) => {
+    const t = tabsRef.current;
+    const i = t.indexOf(key);
+    if (i < 0) return;
+    const rest = t.filter((x) => x !== key);
+    if (!rest.length) {
+      const k = "new:" + ++draftSeq.current;
+      setTabs(() => [k]);
+      setSessions((all) => { const n = { ...all, [k]: blank(null) }; if (!all[key]?.busy) delete n[key]; return n; });
+      viewRef.current = k; setViewKey(k);
+      try { localStorage.removeItem(storageKey + ":chat"); } catch {}
+      return;
+    }
+    setTabs(() => rest);
+    if (viewRef.current === key) await openChat(rest[Math.min(i, rest.length - 1)]);
+  }, [openChat, setTabs, storageKey]);
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
 
   useEffect(() => {
     api<BenbotInfo>("/info").then((i) => {
@@ -154,10 +202,21 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
       setModelState(i.models.some((x) => x.id === m) ? m : i.defaultModel);
     }).catch((e) => patch(viewRef.current, () => ({ error: (e as Error).message })));
     refreshChats();
-    let saved: string | null = null;
-    try { saved = localStorage.getItem(storageKey + ":chat"); } catch {}
-    if (saved) openChat(saved);
-  }, [api, storageKey, refreshChats, openChat, patch]);
+    let saved: string | null = null, open: string[] = [];
+    try {
+      saved = localStorage.getItem(storageKey + ":chat");
+      const v = JSON.parse(localStorage.getItem(storageKey + ":tabs") ?? "[]");
+      if (Array.isArray(v)) open = v.filter((x): x is string => typeof x === "string" && !isDraft(x));
+    } catch {}
+    if (saved && !open.includes(saved)) open.push(saved);
+    if (!open.length) return;
+    // Reopen the tabs, showing the last-shown chat; the others load in the background.
+    setTabs(() => open);
+    const shown = saved ?? open[open.length - 1];
+    setSessions((all) => { const n = { ...all }; delete n["new:0"]; return n; });
+    void openChat(shown);
+    for (const id of open) if (id !== shown) void load(id).then((ok) => { if (!ok) setTabs((t) => t.filter((x) => x !== id)); });
+  }, [api, storageKey, refreshChats, openChat, patch, load, setTabs]);
 
   // Turns running server-side that this tab isn't streaming (started before a reload, or in another tab): poll the list,
   // and the shown chat, until they land. Chats that finish out of sight are marked unread.
@@ -256,6 +315,7 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
               // The server named a new chat: move the draft session (and its stream) to the chat's id.
               aborts.current.delete(from); aborts.current.set(to, ac);
               setSessions((all) => { const n = { ...all, [to]: { ...all[from], id: to } }; delete n[from]; return n; });
+              setTabs((t) => (t.includes(from) ? t.map((x) => (x === from ? to : x)) : t));
               if (viewRef.current === from) {
                 viewRef.current = to; setViewKey(to);
                 try { localStorage.setItem(storageKey + ":chat", to); } catch {}
@@ -289,7 +349,7 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
       refreshChats();
       if (reload) void reloadApp(key, reload, info?.boot);
     }
-  }, [endpoint, model, refreshChats, storageKey, augment, info?.boot, patch, setCodeId, reloadApp]);
+  }, [endpoint, model, refreshChats, storageKey, augment, info?.boot, patch, setCodeId, reloadApp, setTabs]);
 
   /** Put context items (pinned) and/or a draft into the composer. Items with the same id replace earlier staged ones; `replace` drops all earlier ones. */
   const stage = useCallback((o: { context?: ContextItem[]; text?: string; replace?: boolean }) => setStaged((cur) => {
@@ -336,10 +396,10 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
     await api("/chats/" + id, { method: "DELETE" }).catch(() => {});
     aborts.current.get(id)?.abort();
     setUnread((u) => u.filter((x) => x !== id));
-    if (viewRef.current === id) await openChat(null);
+    await closeTab(id);
     setSessions((all) => { const n = { ...all }; delete n[id]; return n; });
     refreshChats();
-  }, [api, openChat, refreshChats]);
+  }, [api, closeTab, refreshChats]);
 
   const renameChat = useCallback(async (id: string, t: string) => {
     await api("/chats/" + id, { method: "PATCH", body: JSON.stringify({ title: t }) }).catch(() => {});
@@ -358,12 +418,22 @@ export function useBenbot({ endpoint = "/api/benbot", storageKey = "benbot", aug
   const drafts = Object.entries(sessions).filter(([k, s]) => isDraft(k) && s.busy).map(([k, s]) => ({ id: k, title: s.messages[0]?.parts.find((p) => p.type === "text")?.text.slice(0, 60) || "New chat", running: true, waiting: false }));
   /** Chats answering right now, other than the shown one. */
   const others = [...chatList.filter((c) => c.running), ...drafts].filter((c) => c.id !== viewKey);
+  /** The open tabs, in order, with what each needs shown (title, answering, waiting on approval, new reply). */
+  const tabList = tabs.map((k) => {
+    const s = sessions[k];
+    const c = isDraft(k) ? undefined : chatList.find((x) => x.id === k);
+    const title = s?.title || c?.title || s?.messages[0]?.parts.find((p) => p.type === "text")?.text.slice(0, 60) || "New chat";
+    const running = !!(s?.busy || s?.elsewhere || c?.running);
+    return { key: k, id: isDraft(k) ? null : k, title, running, waiting: !!(s?.permissions.length || c?.waiting), unread: unread.includes(k) };
+  });
 
   return {
     info, chats: chatList, chatId: view.id, title: view.title, messages: view.messages, busy: view.busy || view.elsewhere,
     status: view.status, error: view.error, permissions: view.permissions, model, staged, codeMode: view.codeMode, permMode,
     /** Other chats still answering, and chats that finished while you were elsewhere. */
     others, unread,
+    /** Open chat tabs and the shown one's key. `openChat(key)` shows a tab; `closeTab(key)` closes it. */
+    tabs: tabList, tabKey: viewKey, closeTab,
     setModel, setPermMode, setCodeMode, send, steer, stop, decide, stage, clearStaged: () => setStaged(null), openChat, newChat: () => openChat(null), deleteChat, renameChat, refreshChats,
     clearError: () => patch(viewRef.current, () => ({ error: "" })),
   };
