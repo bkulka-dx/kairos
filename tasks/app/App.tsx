@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from "react";
 import { Building2, CalendarDays, ChartColumn, Files, ChevronRight, FolderClosed, ListChecks, ListTodo, Network, PanelLeft, Pencil, Plus, Redo2, SearchX, Settings as SettingsIcon, ShieldCheck, Sparkles, Tag, Target, Ticket as TicketIcon, Undo2, UserRound, Users } from "lucide-react";
 import Calendar, { type CalMode } from "@/components/Calendar";
 import TagsManager from "@/components/Tags";
@@ -28,11 +28,15 @@ import NoteQuestions from "@/components/NoteQuestions";
 import { Dock, useDock } from "@/components/Dock";
 import { InspectProvider, personSel, selOf, ticketSel, useInspectTrail, type Inspect } from "@/components/inspect";
 import TodayBoard from "@/components/TodayBoard";
-import { taskRenderers } from "@/components/BotCards";
+import { BotActionsProvider, taskRenderers } from "@/components/BotCards";
 import { InteractionLayer } from "@/components/interact";
 import { TaskActionsProvider, type TaskActions } from "@/components/menus";
 import { BenbotIcon, BenbotPanel, SmartLinkProvider, useBenbot, type ContextItem, type SmartLinkContextValue } from "benbot/react";
 import { faviconUrl, linkTitles, openInChrome } from "@/lib/linkClient";
+import { BOT_SKILLS } from "@/lib/botSkills";
+import { tagMentions } from "@/lib/mentions";
+import { DX_GLOSSARY } from "@/lib/dxGlossary";
+import { autoGlossFor, autoGlossVersion, requestAutoGloss, subscribeAutoGloss } from "@/lib/autoGloss";
 import { AskProvider, ctxItem, type Ask } from "@/components/ask";
 import type { TriageResult } from "@/lib/ai";
 import { Dot, IconButton, Tile } from "@/components/ui";
@@ -43,7 +47,7 @@ import { fmtMin, roomPlan } from "@/lib/capacity";
 import GhostTasks from "@/components/GhostTasks";
 import { TaskPickerHost } from "@/components/TaskPicker";
 import {
-  COLORS, LOE, LOE_SIZES, VIEW_COLORS, addDays, allTags, dateLabel, applyFilters, defaultDisplay, dropLabel, groupTasks, initials, inView, migrate, parse, sortTasks, uid,
+  COLORS, LOE, LOE_SIZES, VIEW_COLORS, addDays, allTags, dateLabel, applyFilters, defaultDisplay, dropLabel, groupTasks, initials, inView, migrate, parse, plain, sortTasks, uid,
   type Account, type Display, type Loe, type Person, type Project, type Settings, type State, type Task,
 } from "@/lib/model";
 
@@ -235,6 +239,18 @@ export default function App() {
       return p && { src: p.avatar, initials: initials(p.name) };
     },
   }), []);
+  // Tags benbot chat text for hover cards (always on, like Analyses) and merges in this message's Haiku-learned terms
+  // (Settings > Claude > "Auto tooltips & links"), kicking off the lookup the first time each message is shown.
+  // autoGlossVer forces a new function identity once terms for an already-shown message arrive (lib/autoGloss.ts).
+  const autoGlossVer = useSyncExternalStore(subscribeAutoGloss, autoGlossVersion, () => 0);
+  const postMarkdown = useCallback((html: string) => {
+    if (!S) return html;
+    const text = plain(html);
+    if (settings.autoGloss) requestAutoGloss(text);
+    const extra = settings.autoGloss ? autoGlossFor(text) : [];
+    return tagMentions(html, S, extra.length ? [...DX_GLOSSARY, ...extra] : DX_GLOSSARY);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [S, settings.autoGloss, autoGlossVer]);
   // Every external link in the app (chips, cards, chat, tickets…) opens in a new Chrome tab, whatever window the app is in.
   // Capture phase on window: runs before React and every component handler, so nothing (stopPropagation in a row, the
   // editor, a chip) can let the browser open its own tab. It is the only path; components never see the click.
@@ -572,7 +588,7 @@ export default function App() {
     else if (type === "initiative") go("i:" + id);
     else if (type === "account") go("a:" + id);
   };
-  const botRenderers = taskRenderers({ S, today, selected: sel, open: setSel, toggle, upd });
+  const botActions = { S, today, selected: sel, open: setSel, toggle, upd };
   const reparent = (id: string, parentId: string | null) =>
     upd((s) => ops.reparentTask(s, id, parentId), parentId ? `Make subtask of “${S.tasks.find((x) => x.id === parentId)?.title ?? "task"}”` : "Make top-level task");
   const taskActions: TaskActions = { S, open: setSel, patch, remove: removeTask, cancelMeeting, addSubtask, reparent, filing: filingIds };
@@ -740,11 +756,11 @@ export default function App() {
             selTask ? (
               <TaskDetail task={selTask} S={S} patch={patch} addInitiative={addInitiative} open={setSel}
                 addSubtask={(text) => addSubtask(selTask, text)} remove={removeTask} createPerson={createPerson} upd={upd}
-                onClose={() => setSel(null)} />
+                onClose={() => setSel(null)} autoGloss={!!settings.autoGloss} />
             ) : selPerson ? (
               <PersonDetail p={selPerson} S={S} patch={patch} upd={upd} update={(p) => updPerson(selPerson.id, p)} openPage={() => { go("u:" + selPerson.id); }}
                 remove={() => { const name = selPerson.name; setSel(null); upd((s) => ops.deletePerson(s, selPerson.id), "Delete person"); undoable(`Deleted ${name}`); }} />
-            ) : selTicket ? <TicketDetail x={selTicket} S={S} upd={upd} patch={patch} /> : null
+            ) : selTicket ? <TicketDetail x={selTicket} S={S} upd={upd} patch={patch} autoGloss={!!settings.autoGloss} /> : null
           ) },
         { id: "bot", open: botOpen, close: () => toggleBot(false), label: bot.title || "benbot", icon: <BenbotIcon size={16} />,
           // One tab per open chat; closing the last one closes benbot.
@@ -756,8 +772,10 @@ export default function App() {
           })),
           add: { label: "New chat", run: () => { bot.newChat(); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".bb-composer textarea")?.focus(), 50); } },
           node: botOpen && (
-            <BenbotPanel bot={bot} storageKey="tasks-benbot" onClose={() => toggleBot(false)} context={botContext} renderers={botRenderers}
+            <BotActionsProvider value={botActions}>
+            <BenbotPanel bot={bot} storageKey="tasks-benbot" onClose={() => toggleBot(false)} context={botContext} renderers={taskRenderers} skills={BOT_SKILLS}
               linkTitles={linkTitles} favicon={faviconUrl} onOpenRef={smartLinks.openRef} openExternal={openInChrome} refAvatar={smartLinks.refAvatar}
+              postMarkdown={postMarkdown}
               toolLabels={(name, input) => {
                 const t = name.replace(/^mcp__tasks__/, "");
                 if (t === name) return null;
@@ -774,6 +792,7 @@ export default function App() {
               suggestions={view === "today" ? ["What should I focus on today?", "Does today fit my capacity?", "Which accounts need attention?"]
                 : selTask ? ["Break this task into subtasks", "Draft a follow-up note for this", "When should I do this?"]
                   : ["What's on this page?", "Add a task for me", "Show my P1s"]} />
+            </BotActionsProvider>
         ) },
       ]} />
       {!botOpen && (

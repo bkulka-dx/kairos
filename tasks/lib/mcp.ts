@@ -22,7 +22,7 @@ import { ANSWER_MODELS, ANSWER_MODEL_LABELS, type NoteQuestion } from "notes";
 import { cleanFields, questionKey } from "notes/server";
 import { DOC_APPS, WRITABLE_APPS, addCopy, displayTitle, findSynced, forceCopy, newSyncedNote, noteHealth, removeCopy, removeSynced, updSynced, type CopySpec, type DocApp } from "./syncedNotes";
 import type { SyncedNote } from "./model";
-import { DOC_TYPES, byRecent, docLabel, docText, docsFor, findDoc, link, removeDoc, unlink, updDoc, type Doc, type DocLink, type DocsBy, type LinkType } from "./docs";
+import { DOC_TYPES, byRecent, docLabel, docText, docsFor, findDoc, subLinks, link, removeDoc, unlink, updDoc, type Doc, type DocLink, type DocsBy, type LinkType } from "./docs";
 import { addDoc, readDocs, readingIds } from "./docsServer";
 import { dropContent, loadContent } from "./docContent";
 import { NOTE_KIND_LIST } from "notes";
@@ -240,6 +240,7 @@ function dayOut(L: DayLoad) {
 }
 export function detail(s: State, t: Task) {
   const { description_preview: _, ...base } = summary(s, t);
+  const sub = subLinks(s, t.id);
   return {
     ...base,
     ...(!t.meeting && { effort_detail: effortDetail(s, t) }),
@@ -250,6 +251,7 @@ export function detail(s: State, t: Task) {
     tickets: (t.tickets ?? []).map((id) => s.tickets.find((x) => x.id === id)).filter((x): x is Ticket => !!x).map((x) => ticketOut(s, x)),
     ...(t.analyses?.length && { analyses: t.analyses.map((a) => analysisOut(a)) }),
     ...(docsFor(s, { task: t.id }).length && { linked_docs: docsOf(s, { task: t.id }) }),
+    ...(sub.length && { sublinks: sub.slice(0, 20).map((x) => ({ ...docOut(s, x.doc), from_subtasks: x.from.map((k) => taskRef(k) || k.title) })) }),
     created_at: new Date(t.created).toISOString(),
     ...(t.doneAt && t.done && { completed_at: new Date(t.doneAt).toISOString() }),
     ...(t.recur && { times_completed: t.completions ?? 0 }),
@@ -928,7 +930,7 @@ export function buildServer(ctx: AiContext = { origin: "mcp" }) {
     const open = s.tasks.filter((t) => !t.done && t.accountId === a.id);
     return {
       id: a.id, name: a.name, health: a.health, tier: a.tier ?? null, arr: a.arr ?? null, renewal: a.renewal ?? null,
-      renews_in_days: a.renewal ? daysUntil(a.renewal) : null, website: a.website ?? null, open_tasks: open.length,
+      renews_in_days: a.renewal ? daysUntil(a.renewal) : null, website: a.website ?? null, open_tasks: open.length, ...(a.mine && { mine: true }),
       ...(a.dx && { dx: { staff_id: a.dx.staffId ?? null, staff_url: staffLink(STAFF_URL(), a), connected_dx_account: a.dx.accountId ? `${a.dx.accountName} (${a.dx.accountId})` : null } }),
       projects: s.projects.filter((p) => p.accountId === a.id).map((p) => p.name),
       ...(full ? { contacts: a.contacts, notes: htmlToMd(a.notes), linked_docs: docsOf(s, { account: a.id }), tasks: sortTasks(open, "due", "asc").map((t) => summary(s, t)) } : { contacts: a.contacts.length }),
@@ -940,8 +942,9 @@ export function buildServer(ctx: AiContext = { origin: "mcp" }) {
     renewal: z.string().nullable().optional().describe("Renewal date YYYY-MM-DD"), website: z.string().nullable().optional(),
     notes: md.optional().describe("Replaces notes"), append_notes: md.optional(),
     dx_staff_id: z.string().nullable().optional().describe("The customer's DX Staff Tools id (or a Staff Tools URL); null clears"),
+    mine: z.boolean().optional().describe("Yours to track, vs. one you're just keeping an eye on"),
   };
-  type AF = { health?: Health; tier?: string; arr?: number | null; renewal?: string | null; website?: string | null; notes?: string; append_notes?: string; dx_staff_id?: string | null };
+  type AF = { health?: Health; tier?: string; arr?: number | null; renewal?: string | null; website?: string | null; notes?: string; append_notes?: string; dx_staff_id?: string | null; mine?: boolean };
   const staffIdOf = (v: string) => staffIdFromUrl(STAFF_URL(), v) ?? v.trim();
   const applyAcct = (a: Account, f: AF): Account => ({
     ...a,
@@ -950,6 +953,7 @@ export function buildServer(ctx: AiContext = { origin: "mcp" }) {
     ...(f.website !== undefined && { website: f.website || undefined }),
     ...(f.notes !== undefined && { notes: mdToHtml(f.notes) }), ...(f.append_notes && { notes: (f.notes !== undefined ? mdToHtml(f.notes) : a.notes) + mdToHtml(f.append_notes) }),
     ...(f.dx_staff_id !== undefined && { dx: { ...a.dx, staffId: f.dx_staff_id ? staffIdOf(f.dx_staff_id) : undefined } }),
+    ...(f.mine !== undefined && { mine: f.mine }),
   });
   const setAccount = (s: State, a: Account) => ({ ...s, accounts: s.accounts.map((x) => (x.id === a.id ? a : x)) });
 
@@ -957,12 +961,13 @@ export function buildServer(ctx: AiContext = { origin: "mcp" }) {
     title: "List accounts", description: "Customer accounts you own, with health, tier, ARR, renewal and open task counts.",
     inputSchema: {
       health: z.array(health).optional(), renewing_within_days: z.number().int().positive().optional(),
+      mine: z.boolean().optional().describe("Only accounts flagged as yours to track"),
       sort: z.enum(["renewal", "health", "arr", "name"]).optional(),
     }, annotations: RO,
   }, safe(async (f) => {
     const s = await load(), sort = f.sort ?? "renewal";
     return s.accounts
-      .filter((a) => (!f.health?.length || f.health.includes(a.health)) &&
+      .filter((a) => (!f.health?.length || f.health.includes(a.health)) && (!f.mine || a.mine) &&
         (!f.renewing_within_days || (!!a.renewal && daysUntil(a.renewal) >= 0 && daysUntil(a.renewal) <= f.renewing_within_days)))
       .sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "arr" ? (b.arr ?? 0) - (a.arr ?? 0)
         : sort === "health" ? HEALTH[a.health].rank - HEALTH[b.health].rank : (a.renewal || "9").localeCompare(b.renewal || "9"))

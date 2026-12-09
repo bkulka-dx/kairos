@@ -30,6 +30,9 @@ export type BenbotPanelProps = {
   /** Friendlier labels for app tools. */
   toolLabels?: ToolLabeler;
   suggestions?: string[];
+  /** Host-defined skills offered as "/" commands (e.g. tasks/.claude/skills, allowed server-side). Typing "/name " takes
+   * the rest of the message as that skill's argument; see TurnRequest.skill. */
+  skills?: SkillCommand[];
   placeholder?: string;
   greeting?: ReactNode;
   className?: string;
@@ -46,9 +49,14 @@ export type BenbotPanelProps = {
   openExternal?: (url: string) => void;
   /** Avatar for a ref: chip (e.g. person → photo or initials); shown in place of the type icon. */
   refAvatar?: SmartLinkContextValue["refAvatar"];
+  /** Transforms a text part's rendered HTML before it's shown (e.g. the host's own mention/glossary tagging). Re-run
+   * whenever its identity changes, so a host backed by async data (an `useSyncExternalStore`-based callback) can
+   * refresh already-shown messages once that data arrives. Never applied to streaming text. */
+  postMarkdown?: (html: string) => string;
 };
 
 export type BenbotSidebarProps = Omit<BenbotPanelProps, "bot"> & { endpoint?: string };
+export type SkillCommand = { name: string; description: string };
 
 /** The sidebar with its own chat state. Use <BenbotPanel bot={useBenbot()}> to drive it yourself. */
 export function BenbotSidebar({ endpoint, storageKey = "benbot", ...rest }: BenbotSidebarProps) {
@@ -58,7 +66,7 @@ export function BenbotSidebar({ endpoint, storageKey = "benbot", ...rest }: Benb
 
 const MIN_W = 320, MAX_W = 820;
 
-export function BenbotPanel({ bot, title, onClose, context = [], renderers, toolLabels, suggestions, placeholder, greeting, className = "", defaultWidth = 420, storageKey = "benbot", linkTitles, onOpenRef, favicon, openExternal, refAvatar }: BenbotPanelProps) {
+export function BenbotPanel({ bot, title, onClose, context = [], renderers, toolLabels, suggestions, skills = [], placeholder, greeting, className = "", defaultWidth = 420, storageKey = "benbot", linkTitles, onOpenRef, favicon, openExternal, refAvatar, postMarkdown }: BenbotPanelProps) {
   const links = useMemo<SmartLinkContextValue>(() => ({ titles: linkTitles, openRef: onOpenRef, favicon, openExternal, refAvatar }), [linkTitles, onOpenRef, favicon, openExternal, refAvatar]);
   const [view, setView] = useState<"chat" | "history">("chat");
   const [width, setWidth] = useState(defaultWidth);
@@ -118,13 +126,13 @@ export function BenbotPanel({ bot, title, onClose, context = [], renderers, tool
       {view === "history"
         ? <History bot={bot} onOpen={(id) => { bot.openChat(id); setView("chat"); }} />
         : <Thread bot={bot} name={name} renderers={allRenderers} toolLabels={toolLabels} suggestions={suggestions} greeting={greeting}
-          onSuggest={(s) => bot.send(s, { context })} context={context} />}
+          onSuggest={(s) => bot.send(s, { context })} context={context} postMarkdown={postMarkdown} />}
       </SmartLinkProvider>
 
       {bot.permissions.map((p) => p.code
         ? <ApprovalCard key={p.id} req={p} decide={bot.decide} />
         : <Permission key={p.id} req={p} toolLabels={toolLabels} decide={bot.decide} />)}
-      <Composer ref={composerRef} bot={bot} context={context} placeholder={placeholder ?? `Ask ${name}…`} onCommand={(c) => {
+      <Composer ref={composerRef} bot={bot} context={context} skills={skills} placeholder={placeholder ?? `Ask ${name}…`} onCommand={(c) => {
         if (c === "new" || c === "clear") { bot.newChat(); setView("chat"); return true; }
         if (c === "history") { setView("history"); bot.refreshChats(); return true; }
         return false;
@@ -164,8 +172,9 @@ function OtherChats({ bot }: { bot: Benbot }) {
 
 // ---------------- thread ----------------
 
-function Thread({ bot, name, renderers, toolLabels, suggestions, greeting, onSuggest, context }: {
+function Thread({ bot, name, renderers, toolLabels, suggestions, greeting, onSuggest, context, postMarkdown }: {
   bot: Benbot; name: string; renderers: Renderers; toolLabels?: ToolLabeler; suggestions?: string[]; greeting?: ReactNode; onSuggest: (s: string) => void; context: ContextItem[];
+  postMarkdown?: (html: string) => string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -211,7 +220,7 @@ function Thread({ bot, name, renderers, toolLabels, suggestions, greeting, onSug
       {msgs.map((m) => m.role === "user"
         ? <UserMsg key={m.id} m={m} />
         : <AssistantMsg key={m.id} m={m} renderers={renderers} toolLabels={toolLabels} respondFor={respondFor}
-          streaming={bot.busy && m.id === lastAssistant} canRetry={!bot.busy && m.id === lastAssistant} retry={retry} models={bot.info?.models} />)}
+          streaming={bot.busy && m.id === lastAssistant} canRetry={!bot.busy && m.id === lastAssistant} retry={retry} models={bot.info?.models} postMarkdown={postMarkdown} />)}
       {bot.status && <div className="bb-status"><span className="bb-dots"><i /><i /><i /></span>{bot.status}</div>}
       {bot.error && (
         <div className="bb-error" role="alert"><IAlert size={14} /><span>{bot.error}</span>
@@ -250,9 +259,9 @@ const UserMsg = memo(function UserMsg({ m }: { m: Message }) {
   );
 });
 
-const AssistantMsg = memo(function AssistantMsg({ m, renderers, toolLabels, respondFor, streaming, canRetry, retry, models }: {
+const AssistantMsg = memo(function AssistantMsg({ m, renderers, toolLabels, respondFor, streaming, canRetry, retry, models, postMarkdown }: {
   m: Message; renderers: Renderers; toolLabels?: ToolLabeler; respondFor: (m: Message, p: Part) => ((v: unknown, s: string) => void) | undefined;
-  streaming: boolean; canRetry: boolean; retry: () => void; models?: { id: string; label: string }[];
+  streaming: boolean; canRetry: boolean; retry: () => void; models?: { id: string; label: string }[]; postMarkdown?: (html: string) => string;
 }) {
   // Group runs of tool calls so busy turns stay readable.
   const groups: (Part | Part[])[] = [];
@@ -269,7 +278,7 @@ const AssistantMsg = memo(function AssistantMsg({ m, renderers, toolLabels, resp
     <div className="bb-msg bb-assistant">
       {groups.map((g, i) => Array.isArray(g)
         ? <ToolGroup key={g[0].id} tools={g as Extract<Part, { type: "tool" }>[]} toolLabels={toolLabels} live={streaming && i === groups.length - 1} />
-        : <PartView key={g.id} p={g} m={m} renderers={renderers} respond={respondFor(m, g)} streaming={streaming && i === groups.length - 1} />)}
+        : <PartView key={g.id} p={g} m={m} renderers={renderers} respond={respondFor(m, g)} streaming={streaming && i === groups.length - 1} postMarkdown={postMarkdown} />)}
       {streaming && (empty || isToolTail(m)) && <div className="bb-thinking-dots" aria-label="Working"><BenbotIcon size={18} className="bb-bob" /><span className="bb-dots"><i /><i /><i /></span></div>}
       {!streaming && (
         <div className="bb-msg-actions bb-foot">
@@ -285,8 +294,8 @@ const AssistantMsg = memo(function AssistantMsg({ m, renderers, toolLabels, resp
 });
 const isToolTail = (m: Message) => { const l = m.parts[m.parts.length - 1]; return l?.type === "tool" && l.status !== "running" && l.status !== "awaiting"; };
 
-function PartView({ p, m, renderers, respond, streaming }: { p: Part; m: Message; renderers: Renderers; respond?: (v: unknown, s: string) => void; streaming: boolean }) {
-  if (p.type === "text") return <Markdown text={p.text} streaming={streaming} />;
+function PartView({ p, m, renderers, respond, streaming, postMarkdown }: { p: Part; m: Message; renderers: Renderers; respond?: (v: unknown, s: string) => void; streaming: boolean; postMarkdown?: (html: string) => string }) {
+  if (p.type === "text") return <Markdown text={p.text} streaming={streaming} postMarkdown={postMarkdown} />;
   if (p.type === "thinking") return <Thinking text={p.text} live={streaming} />;
   if (p.type === "error") return <div className="bb-error inline"><IAlert size={14} /><span>{p.text}</span></div>;
   if (p.type === "tool") return <ReadCard p={p} />;
@@ -298,8 +307,8 @@ function PartView({ p, m, renderers, respond, streaming }: { p: Part; m: Message
   return null;
 }
 
-const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming?: boolean }) {
-  const html = useMemo(() => renderMarkdown(text), [text]);
+const Markdown = memo(function Markdown({ text, streaming, postMarkdown }: { text: string; streaming?: boolean; postMarkdown?: (html: string) => string }) {
+  const html = useMemo(() => { const base = renderMarkdown(text); return postMarkdown ? postMarkdown(base) : base; }, [text, postMarkdown]);
   const root = useRef<HTMLDivElement>(null);
   useSmartLinks(root, streaming ? "" : html); // fill in fetched titles once the text settles
   return (
@@ -529,8 +538,8 @@ function CodeModeCard({ data, response, respond }: RendererProps<{ summary?: str
 type ComposerHandle = { focus: () => void; addFiles: (f: FileList | File[]) => void };
 const COMMANDS = [{ c: "new", d: "Start a new chat" }, { c: "clear", d: "Start a new chat" }, { c: "history", d: "Browse past chats" }];
 
-function Composer({ ref, bot, context, placeholder, onCommand }: {
-  ref: React.Ref<ComposerHandle>; bot: Benbot; context: ContextItem[]; placeholder: string; onCommand: (c: string) => boolean;
+function Composer({ ref, bot, context, skills, placeholder, onCommand }: {
+  ref: React.Ref<ComposerHandle>; bot: Benbot; context: ContextItem[]; skills: SkillCommand[]; placeholder: string; onCommand: (c: string) => boolean;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<OutgoingFile[]>([]);
@@ -585,13 +594,23 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
     el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 220) + "px";
   }, [text]);
 
+  const allCommands = useMemo(
+    () => [...COMMANDS, ...skills.map((s) => ({ c: s.name, d: s.description, skill: true as const }))],
+    [skills],
+  );
   const cmd = /^\/(\w*)$/.exec(text.trim())?.[1];
-  const cmdMatches = cmd !== undefined ? COMMANDS.filter((x) => x.c.startsWith(cmd)) : [];
+  const cmdMatches = cmd !== undefined ? allCommands.filter((x) => x.c.startsWith(cmd)) : [];
 
   const submit = () => {
     const t = text.trim();
-    const c = /^\/(\w+)$/.exec(t)?.[1];
-    if (!bot.busy && c && onCommand(c)) { setText(""); return; }
+    const m = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(t);
+    const skill = m && skills.find((s) => s.name === m[1]);
+    if (!bot.busy && skill) {
+      bot.send(m[2]?.trim() ?? "", { attachments: files, context: ctx, skill: skill.name });
+      setText(""); setFiles([]); bot.clearStaged();
+      return;
+    }
+    if (!bot.busy && m && !m[2] && onCommand(m[1])) { setText(""); return; }
     if (!t && !files.length) return;
     (bot.busy ? bot.steer : bot.send)(t, { attachments: files, context: ctx });
     setText(""); setFiles([]); bot.clearStaged();
@@ -616,7 +635,11 @@ function Composer({ ref, bot, context, placeholder, onCommand }: {
     <div className="bb-composer-wrap">
       {!!cmdMatches.length && (
         <div className="bb-cmds" role="listbox">{cmdMatches.map((x) => (
-          <button key={x.c} type="button" role="option" aria-selected={false} className="bb-cmd" onMouseDown={(e) => { e.preventDefault(); setText(""); onCommand(x.c); }}>
+          <button key={x.c} type="button" role="option" aria-selected={false} className="bb-cmd" onMouseDown={(e) => {
+            e.preventDefault();
+            if ("skill" in x) { setText("/" + x.c + " "); requestAnimationFrame(() => ta.current?.focus()); }
+            else { setText(""); onCommand(x.c); }
+          }}>
             <b>/{x.c}</b><span className="bb-meta">{x.d}</span>
           </button>
         ))}</div>

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { migrate, type State, type Task } from "../lib/model";
-import { link, setAutoLinks, taskRefs, unlink, docsFor, newDoc, type Doc } from "../lib/docs";
+import { link, setAutoLinks, taskRefs, unlink, docsFor, newDoc, subLinks, type Doc } from "../lib/docs";
 import { applyMirror } from "../lib/notesMirror";
 import { applyMeta } from "../lib/docs";
 import { newSyncedNote } from "../lib/syncedNotes";
@@ -145,4 +145,14 @@ test("applying a read fills the doc in and auto-links tasks the deck mentions, k
   assert.deepEqual(d.links, [{ type: "ticket", id: "tk1" }, { type: "task", id: "t259", auto: true }]);
   const failed = applyMeta(s, d, { error: "couldn't read it (Google Slides)" }, 6);
   assert.deepEqual([failed.title, failed.error], ["Capstone", "couldn't read it (Google Slides)"], "a failed read keeps what was there");
+});
+
+test("subLinks rolls up docs linked to subtasks (any depth), skipping ones already on the task", () => {
+  const t = (id: string, parentId?: string) => ({ id, parentId, title: id }) as Task;
+  const d = (id: string, ...tasks: string[]) => ({ id, created: 1, links: tasks.map((x) => ({ type: "task", id: x })) }) as unknown as Doc;
+  const S = { tasks: [t("p"), t("a", "p"), t("b", "a"), t("x")], docs: [d("d1", "a"), d("d2", "b", "a"), d("d3", "p", "a"), d("d4", "x")] };
+  const got = subLinks(S, "p").map((r) => [r.doc.id, r.from.map((f) => f.id).sort()]).sort();
+  assert.deepEqual(got, [["d1", ["a"]], ["d2", ["a", "b"]]]);
+  assert.equal(subLinks(S, "x").length, 0); // no subtasks
+  assert.equal(subLinks(S, "b").length, 0); // leaf
 });

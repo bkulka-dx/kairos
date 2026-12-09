@@ -22,6 +22,7 @@ export type Account = {
   id: string; name: string; color: string; health: Health; tier?: string; arr?: number | null; renewal?: string | null;
   website?: string; notes: string; contacts: Contact[]; created: number;
   dx?: DxLink; // link to the customer in DX (Staff Tools id + verified CLI connection); see lib/dx.ts
+  mine?: boolean; // yours to track, vs. one you're just keeping an eye on
 };
 /** A person you work with (CRM-lite). Tasks reference people by id in `task.people`. */
 export type Person = {
@@ -200,6 +201,9 @@ export type Settings = {
   claude: boolean;
   /** benbot context augmentation strength (see lib/augment.ts). Default "medium". */
   augment?: AugmentLevel;
+  /** Haiku scans saved text (task fields, comments, benbot chat) after the fact for jargon worth a tooltip, on top of
+   * the always-on static mentions/glossary (lib/mentions.ts, lib/dxGlossary.ts). Off by default. See lib/autoGloss.ts. */
+  autoGloss?: boolean;
 };
 
 export type SortKey = "next" | "due" | "pri" | "title" | "created";

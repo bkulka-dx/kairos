@@ -48,9 +48,10 @@ export function AccountsOverview({ S, open, add, update, remove }: {
     }] : []),
   ];
   const [health, setHealth] = useState<Health | "all">("all");
+  const [mineOnly, setMineOnly] = useState(false);
   const [sort, setSort] = useState<"renewal" | "health" | "arr" | "name">("renewal");
   const openOf = (id: string) => S.tasks.filter((t) => !t.done && t.accountId === id);
-  const list = S.accounts.filter((a) => health === "all" || a.health === health).sort((a, b) =>
+  const list = S.accounts.filter((a) => (health === "all" || a.health === health) && (!mineOnly || a.mine)).sort((a, b) =>
     sort === "name" ? a.name.localeCompare(b.name) : sort === "arr" ? (b.arr ?? 0) - (a.arr ?? 0)
       : sort === "health" ? HEALTH[a.health].rank - HEALTH[b.health].rank : (a.renewal || "9").localeCompare(b.renewal || "9"));
   const live = S.accounts.filter((a) => a.health !== "churned");
@@ -71,6 +72,7 @@ export function AccountsOverview({ S, open, add, update, remove }: {
             <button key={h} type="button" className={`chip ${health === h ? "is-on" : ""}`} style={{ "--pc": h === "all" ? "var(--accent)" : HEALTH[h].color } as CSSProperties}
               onClick={() => setHealth(h)}>{h === "all" ? "All" : HEALTH[h].label}</button>
           ))}
+          <button type="button" className={`chip ${mineOnly ? "is-on" : ""}`} onClick={() => setMineOnly((v) => !v)}>Mine</button>
         </div>
         <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="Sort accounts" style={{ marginLeft: "auto" }}>
           <option value="renewal">Sort: Renewal</option><option value="health">Sort: Health</option><option value="arr">Sort: ARR</option><option value="name">Sort: Name</option>
@@ -117,6 +119,8 @@ export function AccountPanel({ acct: a, S, update, remove, openProject, linkProj
      <div className="acct-layout">
       <div className="acct-main">
       <div className="acct-fields">
+        <label>Mine</label>
+        <label className="tk-check"><input type="checkbox" checked={!!a.mine} onChange={(e) => update({ mine: e.target.checked })} />Track this account as mine</label>
         <label>Health</label>
         <div className="seg">
           {(Object.keys(HEALTH) as Health[]).map((h) => (
@@ -189,7 +193,7 @@ export function AccountPanel({ acct: a, S, update, remove, openProject, linkProj
             {!projects.length && !others.length && <p className="muted">No projects yet.</p>}
           </div>
         </div>
-        <ClaudeContext key={a.id} type="account" id={a.id} />
+        <ClaudeContext type="account" id={a.id} S={S} />
       </div>
 
       <div className="acct-actions">

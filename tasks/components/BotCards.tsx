@@ -1,6 +1,6 @@
 "use client";
 // Tasks-specific benbot cards: live task cards (show_tasks) and the create-task form (ask_task_form).
-import { useState, type CSSProperties } from "react";
+import { createContext, useContext, useState, type CSSProperties } from "react";
 import { CircleCheck, ListTodo, Plus, SearchX, Users } from "lucide-react";
 import { PeopleGrid, PersonChip } from "./PersonChip";
 import type { RendererProps, Renderers } from "benbot/react";
@@ -15,6 +15,14 @@ export type BotActions = {
   toggle: (t: Task) => void;
   upd: (fn: (s: State) => State, label?: string | false) => void;
 };
+
+const BotCtx = createContext<BotActions | null>(null);
+export const BotActionsProvider = BotCtx.Provider;
+function useBot(): BotActions {
+  const a = useContext(BotCtx);
+  if (!a) throw new Error("useBot: no BotActionsProvider");
+  return a;
+}
 
 type TasksData = { title?: string; task_ids: string[] };
 type PeopleData = { title?: string; person_ids: string[] };
@@ -161,9 +169,24 @@ function TaskForm({ data, response, respond, a }: RendererProps<FormIn, FormOut>
   );
 }
 
-export const taskRenderers = (a: BotActions): Renderers => ({
-  tasks: (p) => <TaskCards {...p} a={a} />,
-  people: (p) => <PeopleCards {...p} a={a} />,
-  task_form: (p) => <TaskForm {...p} a={a} />,
-  dx_proposal: (p) => <DxProposalCard {...(p as RendererProps<{ proposal_id: string }, { status: "pending" | "applied" | "rejected" | "failed" | "stale"; error?: string }>)} />,
-});
+// Module-level components (not a factory) so React sees the same component identity across
+// renders — otherwise every card in the chat would unmount and remount whenever app state changes.
+function TasksR(p: RendererProps<TasksData>) {
+  return <TaskCards {...p} a={useBot()} />;
+}
+function PeopleR(p: RendererProps<PeopleData>) {
+  return <PeopleCards {...p} a={useBot()} />;
+}
+function TaskFormR(p: RendererProps<FormIn, FormOut>) {
+  return <TaskForm {...p} a={useBot()} />;
+}
+function DxR(p: RendererProps<{ proposal_id: string }, { status: "pending" | "applied" | "rejected" | "failed" | "stale"; error?: string }>) {
+  return <DxProposalCard {...p} />;
+}
+
+export const taskRenderers: Renderers = {
+  tasks: TasksR as Renderers[string],
+  people: PeopleR as Renderers[string],
+  task_form: TaskFormR as Renderers[string],
+  dx_proposal: DxR as Renderers[string],
+};

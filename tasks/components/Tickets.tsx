@@ -162,7 +162,7 @@ function Field({ label, value, onSave, placeholder }: { label: string; value?: s
 }
 
 // ---------- the right pane ----------
-export function TicketDetail({ x, S, upd, patch }: { x: Ticket; S: State; upd: Upd; patch: (id: string, p: Partial<Task>) => void }) {
+export function TicketDetail({ x, S, upd, patch, autoGloss = false }: { x: Ticket; S: State; upd: Upd; patch: (id: string, p: Partial<Task>) => void; autoGloss?: boolean }) {
   const inspect = useInspect();
   const tasks = S.tasks.filter((t) => t.tickets?.includes(x.id));
   return (
@@ -201,9 +201,9 @@ export function TicketDetail({ x, S, upd, patch }: { x: Ticket; S: State; upd: U
           <button type="button" className="tbtn" onClick={() => makeTask(upd, x, inspect.task)}><Plus size={14} />{tasks.length ? "Another task" : "Make a task"}</button>
         </section>
         <LinkedDocs S={S} upd={upd} type="ticket" id={x.id} />
-        <Analyses key={x.id} S={S} upd={upd} ticket={x} />
+        <Analyses S={S} upd={upd} ticket={x} autoGloss={autoGloss} />
         <section className="section"><TicketBody x={x} S={S} upd={upd} /></section>
-        <ClaudeContext key={x.id} type="ticket" id={x.id} />
+        <ClaudeContext type="ticket" id={x.id} S={S} autoGloss={autoGloss} />
       </div>
     </aside>
   );

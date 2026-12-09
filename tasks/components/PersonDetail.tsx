@@ -94,7 +94,7 @@ export default function PersonDetail({ p, S, update, remove, openPage, patch, up
         </section>
 
         <LinkedDocs S={S} upd={upd} type="person" id={p.id} />
-        <ClaudeContext key={p.id} type="person" id={p.id} />
+        <ClaudeContext type="person" id={p.id} S={S} />
 
         {tickets.length > 0 && (
           <section className="section">

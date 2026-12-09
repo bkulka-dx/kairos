@@ -14,7 +14,7 @@
 // so the sync doesn't add it back.
 import { DOC_APPS, NOTE_KINDS, parseDocUrl, type DocApp, type Note, type NoteKind } from "notes";
 import type { DocMeta } from "notes/server";
-import type { State } from "./model";
+import { descendants, type State, type Task } from "./model";
 
 export type LinkType = "task" | "ticket" | "account" | "person";
 export const LINK_TYPES: LinkType[] = ["task", "ticket", "account", "person"];
@@ -66,6 +66,20 @@ export function docsFor(S: Pick<State, "docs">, by: DocsBy): Doc[] {
   return (S.docs ?? []).filter((d) => linkedTo(d, by)).sort(byRecent);
 }
 export const byRecent = (a: Doc, b: Doc) => (b.date ?? b.updated ?? "").localeCompare(a.date ?? a.updated ?? "") || b.created - a.created;
+/**
+ * Sublinks: docs linked to a task's subtasks (any depth) but not to the task itself, newest first, each with the subtasks it's
+ * linked from. Empty when the task has no subtasks or they link nothing new.
+ */
+export function subLinks(S: Pick<State, "docs" | "tasks">, taskId: string): { doc: Doc; from: Task[] }[] {
+  const subs = new Set(descendants(S.tasks, taskId));
+  if (!subs.size) return [];
+  const byId = new Map(S.tasks.map((t) => [t.id, t]));
+  return (S.docs ?? [])
+    .filter((d) => !d.links.some((l) => l.type === "task" && l.id === taskId))
+    .map((doc) => ({ doc, from: [...new Set(doc.links.filter((l) => l.type === "task" && subs.has(l.id)).map((l) => l.id))].flatMap((id) => byId.get(id) ?? []) }))
+    .filter((x) => x.from.length)
+    .sort((a, b) => byRecent(a.doc, b.doc));
+}
 
 /** Add a link by hand (an existing auto link becomes a hand one, so a sync won't drop it). */
 export function link(d: Doc, l: Pick<DocLink, "type" | "id">): Doc {

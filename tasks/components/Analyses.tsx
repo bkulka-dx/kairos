@@ -1,25 +1,35 @@
 "use client";
 // Analysis: the saved write-ups from /investigate-ticket and /dx-analyst runs (MCP save_analysis), in their own section on a
 // task or ticket. On a task, its linked tickets' analyses are listed with its own, newest first; the latest one starts open.
-import { useState } from "react";
+// Each can be reopened in a new benbot chat for follow-ups. DX terms, people, accounts, tasks, tickets, docs and links in
+// it show hover cards (lib/mentions.ts, components/HoverCards.tsx).
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Copy, SearchCheck, Trash2 } from "lucide-react";
+import { BenbotIcon } from "benbot/react";
 import { IconButton } from "./ui";
+import { ctxItem, useAsk } from "./ask";
 import { dialog } from "./Feedback";
 import { copy } from "./interact";
+import { useHoverCards } from "./HoverCards";
 import { untrustedMdToHtml } from "@/lib/markdown";
-import type { Analysis, State, Task, Ticket } from "@/lib/model";
+import { tagMentions } from "@/lib/mentions";
+import { DX_GLOSSARY } from "@/lib/dxGlossary";
+import { useAutoGloss } from "@/lib/useAutoGloss";
+import { plain, type Analysis, type State, type Task, type Ticket } from "@/lib/model";
 
 type Upd = (fn: (s: State) => State, label?: string | false) => void;
 type Row = { a: Analysis; ticket?: Ticket };
 
 const stamp = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export default function Analyses({ S, upd, task, ticket }: { S: State; upd: Upd; task?: Task; ticket?: Ticket }) {
+export default function Analyses({ S, upd, task, ticket, autoGloss = false }: { S: State; upd: Upd; task?: Task; ticket?: Ticket; autoGloss?: boolean }) {
   const tickets = ticket ? [ticket] : (task?.tickets ?? []).map((id) => S.tickets.find((x) => x.id === id)).filter((x): x is Ticket => !!x);
   const rows: Row[] = [
     ...(task?.analyses ?? []).map((a) => ({ a })),
     ...tickets.flatMap((t) => (t.analyses ?? []).map((a) => ({ a, ticket: t }))),
   ].sort((x, y) => y.a.at - x.a.at);
+  const ask = useAsk();
+  const hover = useHoverCards(S);
   const [open, setOpen] = useState<Set<string>>(() => new Set(rows[0] ? [rows[0].a.id] : []));
   if (!rows.length) return null;
 
@@ -51,15 +61,26 @@ export default function Analyses({ S, upd, task, ticket }: { S: State; upd: Upd;
                   {!ticket && r.ticket && <> · on ticket</>}
                 </span>
                 <span className="comment-tools">
+                  {ask && <IconButton label="Ask benbot about this" onClick={() => ask(ctxItem.analysis(r.a), undefined, { fresh: true })}><BenbotIcon size={13} /></IconButton>}
                   <IconButton label="Copy as Markdown" onClick={() => copy(r.a.md)}><Copy size={13} /></IconButton>
                   <IconButton label="Delete analysis" className="danger" onClick={() => del(r)}><Trash2 size={13} /></IconButton>
                 </span>
               </div>
-              {isOpen && <article className="doc-render analysis-body" dangerouslySetInnerHTML={{ __html: untrustedMdToHtml(r.a.md) }} />}
+              {isOpen && <AnalysisBody md={r.a.md} S={S} autoGloss={autoGloss} handlers={hover.handlers} />}
             </li>
           );
         })}
       </ol>
+      {hover.card}
     </section>
   );
+}
+
+/** Its own component so useAutoGloss (a hook) can be called once per open analysis, not inside the rows.map above. */
+function AnalysisBody({ md, S, autoGloss, handlers }: { md: string; S: State; autoGloss: boolean; handlers: ReturnType<typeof useHoverCards>["handlers"] }) {
+  const base = useMemo(() => untrustedMdToHtml(md), [md]);
+  const text = useMemo(() => plain(base), [base]);
+  const extra = useAutoGloss(text, autoGloss);
+  const html = useMemo(() => tagMentions(base, S, extra.length ? [...DX_GLOSSARY, ...extra] : DX_GLOSSARY), [base, S, extra]);
+  return <article className="doc-render analysis-body" {...handlers} dangerouslySetInnerHTML={{ __html: html }} />;
 }

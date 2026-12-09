@@ -44,6 +44,10 @@ export default function SettingsPage({ S, settings, setSettings, exportData, imp
           <span><strong>Claude mode</strong><small className="muted">Claude Haiku files new tasks (project, priority, due date, tags, account, people) and summarizes your day.</small></span>
           <input type="checkbox" className="switch" checked={settings.claude} onChange={(e) => setSettings({ claude: e.target.checked })} />
         </label>
+        <label className="switch-row settings-switch">
+          <span><strong>Auto tooltips &amp; links</strong><small className="muted">Claude Haiku scans what you write — task fields, comments, benbot chat — after you save it, and adds tooltips for jargon it finds there.</small></span>
+          <input type="checkbox" className="switch" checked={!!settings.autoGloss} onChange={(e) => setSettings({ autoGloss: e.target.checked })} />
+        </label>
         <AugmentSetting value={settings.augment ?? DEFAULT_AUGMENT} set={(augment) => setSettings({ augment })} />
       </Card>
 

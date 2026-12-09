@@ -15,7 +15,7 @@ const api = () => (client ??= new Anthropic());
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const weekday = (d: string) => new Date(d + "T00:00").toLocaleDateString("en-US", { weekday: "long" });
 
-async function ask<T extends z.ZodType>(feature: string, system: string, user: string, schema: T, maxTokens = 2000): Promise<z.infer<T>> {
+export async function ask<T extends z.ZodType>(feature: string, system: string, user: string, schema: T, maxTokens = 2000): Promise<z.infer<T>> {
   // A warm Claude Code process is kept per prompt, so repeat calls skip the ~3s startup.
   if (!process.env.ANTHROPIC_API_KEY) return structured({ system, prompt: user, schema, model: MODEL, effort: "low", warm: true, feature });
   const started = Date.now();

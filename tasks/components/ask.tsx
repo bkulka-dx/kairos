@@ -5,7 +5,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { MessageSquareText, SearchCheck } from "lucide-react";
 import { BenbotIcon, type ContextItem } from "benbot/react";
 import type { MenuItem } from "./interact";
-import type { Account, Person, Project, Suggestion, Task } from "@/lib/model";
+import type { Account, Analysis, Person, Project, Suggestion, Task } from "@/lib/model";
 import { docLabel, displayTitle, type Doc } from "@/lib/docs";
 
 /** With a prompt: send it now with the item attached. Without: attach the item and focus the composer. `fresh`: in a new chat. */
@@ -59,6 +59,8 @@ export const ctxItem = {
   person: (p: Person): ContextItem => ({ id: "person:" + p.id, kind: "Person", label: p.name, ref: { type: "person", id: p.id } }),
   doc: (d: Doc): ContextItem => ({ id: "doc:" + d.id, kind: docLabel(d), label: displayTitle(d), ref: { type: "doc", id: d.id } }),
   tag: (g: string): ContextItem => ({ id: "tag:" + g, kind: "Tag", label: "#" + g, ref: { type: "tag", id: g } }),
+  /** A saved analysis (save_analysis), to ask follow-ups about: resolved in full with the task or ticket it's on. */
+  analysis: (a: Analysis): ContextItem => ({ id: "analysis:" + a.id, kind: "Analysis", label: short(a.title), ref: { type: "analysis", id: a.id } }),
   suggestion: (g: Suggestion): ContextItem => ({ id: "suggestion:" + g.id, kind: "Ghost task", label: g.title, ref: { type: "suggestion", id: g.id } }),
   day: (d: string, label: string): ContextItem => ({ id: "day:" + d, kind: "Day", label, ref: { type: "day", id: d } }),
   text: (type: "selection" | "comment" | "element", text: string, from?: string): ContextItem => ({

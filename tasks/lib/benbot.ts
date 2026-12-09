@@ -6,6 +6,7 @@ import { createBenbot, type CodeConfig } from "benbot/server";
 import { buildServer } from "./mcp";
 import { isLocal } from "./localOnly";
 import { resolveContext, sessionContext } from "./benbotContext";
+import { BOT_SKILLS } from "./botSkills";
 
 const INSTRUCTIONS = `You live inside "Tasks", the user's personal task manager. The user is a customer-facing engineer.
 Data model: Project › Initiative › Task › Subtasks. Tasks without a project are in the Inbox. Tasks can link to a customer Account and to People,
@@ -129,9 +130,9 @@ Match the surrounding code's style. UI copy is short and plain.`,
 };
 
 // Skills from tasks/.claude/skills that a benbot turn may run, as the body of their SKILL.md (frontmatter dropped).
-const BOT_SKILLS = new Set(["investigate-ticket", "dx-analyst"]);
+const BOT_SKILL_NAMES = new Set(BOT_SKILLS.map((s) => s.name));
 async function skillInstructions(name: string): Promise<string | null> {
-  if (!BOT_SKILLS.has(name)) return null;
+  if (!BOT_SKILL_NAMES.has(name)) return null;
   const raw = await readFile(path.join(TASKS, ".claude", "skills", name, "SKILL.md"), "utf8").catch(() => null);
   return raw ? raw.replace(/^---\n[\s\S]*?\n---\n/, "").trim() : null;
 }

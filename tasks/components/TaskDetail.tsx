@@ -13,14 +13,17 @@ import { askItems, ctxItem, useAsk } from "./ask";
 import { taskItems, useTaskActions, useTaskMenu } from "./menus";
 import RichEditor from "./RichEditor";
 import Tickets from "./Tickets";
-import LinkedDocs from "./LinkedDocs";
+import LinkedDocs, { SubLinks } from "./LinkedDocs";
 import Analyses from "./Analyses";
 import ClaudeContext from "./ClaudeContext";
 import { TaskPeople } from "./People";
 import { InspectNav } from "./inspect";
 import { nameFromEmail } from "./PersonChip";
 import { Checkbox, Dot, IconButton } from "./ui";
-import { LOE, LOE_SIZES, addDays, allTags, dateLabel, firstDue, normTag, recurLabel, sortTasks, taskRef, uid, type Comment, type Recur, type State, type Task } from "@/lib/model";
+import { useHoverCards } from "./HoverCards";
+import { DX_GLOSSARY } from "@/lib/dxGlossary";
+import { useAutoGloss } from "@/lib/useAutoGloss";
+import { LOE, LOE_SIZES, addDays, allTags, dateLabel, firstDue, normTag, plain, recurLabel, sortTasks, taskRef, uid, type Comment, type Recur, type State, type Task } from "@/lib/model";
 import { dialog, toast } from "./Feedback";
 
 type Props = {
@@ -31,14 +34,22 @@ type Props = {
   remove: (id: string) => void; open: (id: string | null) => void; onClose: () => void;
   createPerson: (name: string) => string;
   upd: (fn: (s: State) => State, label?: string | false) => void;
+  /** Settings > Claude > "Auto tooltips & links": Haiku-learned tooltips on top of the always-on static ones (lib/mentions.ts, lib/dxGlossary.ts). */
+  autoGloss?: boolean;
 };
 
 const stamp = (n: number) => new Date(n).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiative, remove, open, onClose, createPerson, upd }: Props) {
+export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiative, remove, open, onClose, createPerson, upd, autoGloss = false }: Props) {
   const [title, setTitle] = useState(t.title);
   useEffect(() => setTitle(t.title), [t.id, t.title]);
   const set = (p: Partial<Task>) => patch(t.id, p);
+
+  // The description is edited in place, so a click on a mention just places the cursor; its card still has an "Open" button.
+  const descHover = useHoverCards(S, { activateOnClick: false });
+  const descText = useMemo(() => plain(t.desc), [t.desc]);
+  const descExtra = useAutoGloss(descText, autoGloss);
+  const descGlossary = useMemo(() => (descExtra.length ? [...DX_GLOSSARY, ...descExtra] : DX_GLOSSARY), [descExtra]);
 
   const proj = S.projects.find((p) => p.id === t.projId);
   const init = proj?.initiatives.find((i) => i.id === t.initId);
@@ -169,16 +180,20 @@ export default function TaskDetail({ task: t, S, patch, addSubtask, addInitiativ
 
         <section className="section">
           <h3><AlignLeft size={15} />Description</h3>
-          <RichEditor key={t.id} value={t.desc} onChange={(desc) => set({ desc })} />
+          <div {...descHover.handlers}>
+            <RichEditor value={t.desc} onChange={(desc) => set({ desc })} tag={{ S, glossary: descGlossary }} />
+          </div>
+          {descHover.card}
         </section>
 
         {t.meeting && <Transcription t={t} />}
         <LinkedDocs S={S} upd={upd} type="task" id={t.id} />
+        <SubLinks S={S} task={t} open={open} />
         <Tickets t={t} S={S} upd={upd} />
-        <Analyses key={t.id} S={S} upd={upd} task={t} />
+        <Analyses S={S} upd={upd} task={t} autoGloss={autoGloss} />
         <Subtasks t={t} S={S} patch={patch} addSubtask={addSubtask} remove={remove} open={open} today={today} />
-        <Comments t={t} set={set} />
-        <ClaudeContext key={t.id} type="task" id={t.id} />
+        <Comments t={t} S={S} set={set} autoGloss={autoGloss} />
+        <ClaudeContext type="task" id={t.id} S={S} autoGloss={autoGloss} />
 
         <p className="stamp">
           Created {stamp(t.created)}{t.done && t.doneAt && <> · Completed {stamp(t.doneAt)}</>}
@@ -431,11 +446,12 @@ function Subtasks({ t, S, patch, addSubtask, remove, open, today }: Pick<Props, 
   );
 }
 
-function Comments({ t, set }: { t: Task; set: (p: Partial<Task>) => void }) {
+function Comments({ t, S, set, autoGloss = false }: { t: Task; S: State; set: (p: Partial<Task>) => void; autoGloss?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
   const list = t.comments ?? [];
   const menu = useContextMenu();
   const ask = useAsk();
+  const hover = useHoverCards(S);
   const del = async (id: string) => { if (await dialog.confirm("Delete this comment?", { okLabel: "Delete", danger: true })) save(list.filter((x) => x.id !== id)); };
   const save = (next: Comment[]) => set({ comments: next });
 
@@ -443,7 +459,7 @@ function Comments({ t, set }: { t: Task; set: (p: Partial<Task>) => void }) {
     <section className="section">
       <h3><MessageSquare size={15} />Comments{list.length > 0 && <span className="count">{list.length}</span>}</h3>
       {list.length > 0 && (
-        <ol className="comments">
+        <ol className="comments" {...hover.handlers}>
           {list.map((c) => (
             <li key={c.id} className="comment" onContextMenu={(e) => editing !== c.id && menu(e, [
               { heading: `Comment · ${stamp(c.at)}` },
@@ -469,15 +485,24 @@ function Comments({ t, set }: { t: Task; set: (p: Partial<Task>) => void }) {
                 {editing === c.id
                   ? <CommentBox initial={c.html} cta="Save" onCancel={() => setEditing(null)}
                       onSave={(html) => { save(list.map((x) => (x.id === c.id ? { ...x, html, edited: Date.now() } : x))); setEditing(null); }} />
-                  : <div className="comment-body"><RichEditor key={c.edited ?? c.at} value={c.html} variant="view" /></div>}
+                  : <div className="comment-body"><CommentView key={c.edited ?? c.at} html={c.html} S={S} autoGloss={autoGloss} /></div>}
               </div>
             </li>
           ))}
         </ol>
       )}
+      {hover.card}
       <CommentBox key={t.id} cta="Comment" onSave={(html) => save([...list, { id: uid(), html, at: Date.now() }])} />
     </section>
   );
+}
+
+/** A posted comment's body: static mentions/glossary always on, plus this comment's own Haiku-learned terms when autoGloss is on. */
+function CommentView({ html, S, autoGloss }: { html: string; S: State; autoGloss: boolean }) {
+  const text = useMemo(() => plain(html), [html]);
+  const extra = useAutoGloss(text, autoGloss);
+  const glossary = useMemo(() => (extra.length ? [...DX_GLOSSARY, ...extra] : DX_GLOSSARY), [extra]);
+  return <RichEditor value={html} variant="view" tag={{ S, glossary }} />;
 }
 
 function CommentBox({ initial = "", cta, onSave, onCancel }: { initial?: string; cta: string; onSave: (html: string) => void; onCancel?: () => void }) {
@@ -490,7 +515,7 @@ function CommentBox({ initial = "", cta, onSave, onCancel }: { initial?: string;
   };
   return (
     <div className="comment-box">
-      <RichEditor key={k} value={initial} variant="compact" placeholder="Write a comment…" autoFocus={!!onCancel}
+      <RichEditor key={k} value={initial} variant="compact" placeholder="Write a comment…" autoFocus={!!onCancel} emoji
         onChange={setHtml} onSubmit={submit} />
       <div className="comment-actions">
         <span className="muted"><kbd>⌘</kbd> <kbd>↵</kbd> to {cta.toLowerCase()}</span>

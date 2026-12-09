@@ -7,8 +7,8 @@ import { ArrowUpRight, Files, Link2, Plus, X } from "lucide-react";
 import { DocIcon, addDocByUrl, docMenu, edited, openDoc } from "./docUi";
 import { useContextMenu } from "./interact";
 import { useAsk } from "./ask";
-import { dateLabel, type State } from "@/lib/model";
-import { docByUrl, docLabel, docText, docsFor, displayTitle, link, parseDocUrl, unlink, updDoc, updatedWord, type LinkType } from "@/lib/docs";
+import { dateLabel, taskRef, type State, type Task } from "@/lib/model";
+import { docByUrl, docLabel, docText, docsFor, displayTitle, link, parseDocUrl, subLinks, unlink, updDoc, updatedWord, type LinkType } from "@/lib/docs";
 
 type Upd = (fn: (s: State) => State, label?: string | false) => void;
 
@@ -94,5 +94,47 @@ export function DocLinker({ S, upd, type, id, done, autoFocus = true }: { S: Sta
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * "Sublinks" on a task: docs linked to any of its subtasks (at any depth) that aren't linked to the task itself, each with the
+ * subtask(s) it comes from. Read-only (link and unlink on the subtask). Renders nothing when there are none.
+ */
+export function SubLinks({ S, task, open, limit = 8 }: { S: State; task: Task; open: (id: string) => void; limit?: number }) {
+  const rows = useMemo(() => subLinks(S, task.id), [S, task.id]);
+  const [all, setAll] = useState(false);
+  const menu = useContextMenu(), ask = useAsk();
+  if (!rows.length) return null;
+  const shown = all ? rows : rows.slice(0, limit);
+  return (
+    <section className="section notes-section linked-docs sub-links">
+      <h3><Files size={15} />Sublinks<span className="count">{rows.length}</span></h3>
+      <div className="note-list">
+        {shown.map(({ doc: d, from }) => (
+          <div key={d.id} className="note-row ld-row" role="button" tabIndex={0} onClick={() => openDoc(d.id)} onKeyDown={(e) => { if (e.key === "Enter") openDoc(d.id); }}
+            onContextMenu={(e) => menu(e, docMenu(d, ask))} data-tip="Open in Docs">
+            <DocIcon d={d} />
+            <span className="note-body">
+              <span className="note-title">{displayTitle(d)}</span>
+              {d.summary && <span className="note-summary">{d.summary}</span>}
+              <span className="note-meta">
+                {docLabel(d)}{d.date ? <> · {dateLabel(d.date)}</> : d.updated ? <> · {updatedWord(d)} {edited(d.updated)}</> : null}
+                {" · from "}
+                {from.map((s, i) => (
+                  <span key={s.id}>{i > 0 && ", "}
+                    <button type="button" className="linkish" data-tip="Open subtask" onClick={(e) => { e.stopPropagation(); open(s.id); }}>{taskRef(s) || s.title}</button>
+                  </span>
+                ))}
+              </span>
+            </span>
+            <span className="ld-tools" onClick={(e) => e.stopPropagation()}>
+              <a className="icon-btn" href={d.url} target="_blank" rel="noreferrer" aria-label="Open in its app" data-tip="Open in its app"><ArrowUpRight size={14} /></a>
+            </span>
+          </div>
+        ))}
+      </div>
+      {rows.length > limit && <button type="button" className="note-more linkish" onClick={() => setAll((x) => !x)}>{all ? "Show fewer" : `${rows.length - limit} more`}</button>}
+    </section>
   );
 }
