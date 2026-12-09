@@ -22,4 +22,4 @@ tasks/granola-inbox/
 
 # Claude Code local state
 .cc-writes/
-.claude/settings.local.json
+**/.claude/settings.local.json
